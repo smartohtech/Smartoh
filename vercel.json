@@ -3,17 +3,49 @@
     "framework": null,
     "functions": {
         "api/index.php": {
-            "runtime": "vercel-php@0.7.3"
+            "runtime": "vercel-php@0.7.3",
+            "maxDuration": 30
         }
     },
     "routes": [
         {
             "src": "/build/(.*)",
-            "dest": "/puplic/build/$1"
+            "dest": "/public/build/$1"
+        },
+        {
+            "src": "/images/(.*)",
+            "dest": "/public/images/$1"
+        },
+        {
+            "src": "/js/(.*)",
+            "dest": "/public/js/$1"
+        },
+        {
+            "src": "/css/(.*)",
+            "dest": "/public/css/$1"
+        },
+        {
+            "src": "/(auth\\.js|favicon\\.ico|logo\\.jpeg|robots\\.txt)",
+            "dest": "/public/$1"
         },
         {
             "src": "/(.*)",
             "dest": "/api/index.php"
         }
-    ]
+    ],
+    "env": {
+        "APP_ENV": "production",
+        "APP_DEBUG": "false",
+        "APP_CONFIG_CACHE": "/tmp/storage/framework/config.php",
+        "APP_EVENTS_CACHE": "/tmp/storage/framework/events.php",
+        "APP_PACKAGES_CACHE": "/tmp/storage/framework/packages.php",
+        "APP_ROUTES_CACHE": "/tmp/storage/framework/routes.php",
+        "APP_SERVICES_CACHE": "/tmp/storage/framework/services.php",
+        "VIEW_COMPILED_PATH": "/tmp/storage/framework/views",
+        "CACHE_STORE": "array",
+        "LOG_CHANNEL": "stderr",
+        "SESSION_DRIVER": "cookie",
+        "DB_CONNECTION": "pgsql",
+        "DB_SSLMODE": "require"
+    }
 }

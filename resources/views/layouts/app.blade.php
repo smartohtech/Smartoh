@@ -1,17 +1,51 @@
+@php
+    $activeNavSections = [
+        'network_ops'   => request()->routeIs('noc.*', 'udie.*', 'gis.map', 'cpe.*', 'network.*', 'operations.*'),
+        'access_mgmt'   => request()->routeIs('radius.*'),
+        'payment_gw'    => request()->routeIs('gateways.*'),
+        'customer_mgmt' => request()->routeIs('clients.*', 'tickets.*', 'billing.plans', 'crm.*', 'client.portal'),
+        'communication' => request()->routeIs('communication.*'),
+        'marketplace'   => request()->routeIs('wholesale.*'),
+        'field_ops'     => request()->routeIs('gis.jobs', 'technician.*', 'admin.hr-loans.*'),
+        'finance_inv'   => request()->routeIs('billing.invoices', 'billing.payments', 'admin.proration', 'billing.vouchers', 'finance.*', 'inventory.*', 'reports.*'),
+        'admin_sec'     => request()->routeIs('tenants.*', 'admin.isp-approvals', 'admin.system-plan', 'billing.subscription', 'admin.user-approvals', 'admin.tenant-branding', 'admin.system-settings', 'admin.audit-logs'),
+    ];
+@endphp
 <!DOCTYPE html>
 <html lang="en" class="dark" x-data="{ 
     darkMode: localStorage.getItem('theme') !== 'light',
     sidebarOpen: false,
-    navOpen: {
-        network_ops: true,
-        access_mgmt: false,
-        payment_gw: false,
-        customer_mgmt: false,
-        communication: false,
-        marketplace: false,
-        field_ops: false,
-        finance_inv: false,
-        admin_sec: false
+    navOpen: (() => {
+        const defaults = {
+            network_ops: true,
+            access_mgmt: false,
+            payment_gw: false,
+            customer_mgmt: false,
+            communication: false,
+            marketplace: false,
+            field_ops: false,
+            finance_inv: false,
+            admin_sec: false
+        };
+        const activeFromRoute = @js($activeNavSections);
+        let saved = {};
+        try {
+            saved = JSON.parse(sessionStorage.getItem('smartoh_sidebar_nav_open') || '{}') || {};
+        } catch (e) {}
+        const merged = { ...defaults, ...saved };
+        Object.keys(activeFromRoute).forEach((k) => {
+            if (activeFromRoute[k]) merged[k] = true;
+        });
+        return merged;
+    })(),
+    saveNavState() {
+        try {
+            sessionStorage.setItem('smartoh_sidebar_nav_open', JSON.stringify(this.navOpen));
+        } catch (e) {}
+    },
+    toggleNavSection(section) {
+        this.navOpen[section] = !this.navOpen[section];
+        this.saveNavState();
     },
     notificationsOpen: false,
     userMenuOpen: false,
@@ -31,14 +65,44 @@
         } else {
             document.documentElement.classList.add('dark');
         }
+        this.saveNavState();
+        this.$nextTick(() => {
+            document.querySelectorAll('[data-sidebar-scroll]').forEach((navEl) => {
+                const savedScroll = sessionStorage.getItem('smartoh_sidebar_scroll_top');
+                if (savedScroll !== null) {
+                    navEl.scrollTop = parseInt(savedScroll, 10) || 0;
+                }
+                const activeLink = navEl.querySelector('[data-active-nav=\'true\']');
+                if (activeLink) {
+                    const navRect = navEl.getBoundingClientRect();
+                    const linkRect = activeLink.getBoundingClientRect();
+                    if (linkRect.top < navRect.top || linkRect.bottom > navRect.bottom) {
+                        activeLink.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+                    }
+                }
+                navEl.addEventListener('scroll', () => {
+                    sessionStorage.setItem('smartoh_sidebar_scroll_top', String(navEl.scrollTop));
+                }, { passive: true });
+                navEl.querySelectorAll('a[href]').forEach((a) => {
+                    a.addEventListener('click', () => {
+                        sessionStorage.setItem('smartoh_sidebar_scroll_top', String(navEl.scrollTop));
+                        this.saveNavState();
+                    });
+                });
+            });
+        });
     }
 }" x-init="init()" :class="{ 'dark': darkMode }">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ $currentTenant->name ?? 'Smartoh Technologies' }} - ISP Billing & Network Management</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
+    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
+    <script src="{{ asset('auth.js') }}" defer></script>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <style>
@@ -156,7 +220,7 @@
                         @if(auth()->user()->isSuperAdmin())
                         <a href="{{ route('platform.dashboard') }}" class="block px-4 py-2 text-xs font-bold text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-950/30">Super Admin Control Panel</a>
                         @endif
-                        <a href="{{ route('billing.subscription') }}" class="block px-4 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">SaaS Subscription &amp; Plan</a>
+                        <a href="{{ route('admin.system-plan') }}" class="block px-4 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">ISP Plan &amp; Tier Preferences</a>
                         <a href="{{ route('admin.tenant-branding') }}" class="block px-4 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Company Branding</a>
                         <a href="{{ route('client.portal') }}" class="block px-4 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Client Portal View</a>
                         <form method="POST" action="{{ route('logout') }}" class="border-t border-slate-100 dark:border-slate-800">

@@ -4,8 +4,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ISP Onboarding Registration - Smartoh Technologies</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
+    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
+    <script src="{{ asset('auth.js') }}" defer></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen py-10 px-4 sm:px-6 lg:px-8 selection:bg-cyan-600 selection:text-white">
 
@@ -37,7 +41,7 @@
             </div>
             @endif
 
-            <form method="POST" action="{{ route('register.post') }}" class="space-y-6 text-xs">
+            <form id="supabase-register-form" method="POST" action="{{ route('register.post') }}" class="space-y-6 text-xs">
                 @csrf
 
                 <!-- Section 1: Business Profile -->

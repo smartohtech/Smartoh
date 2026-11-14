@@ -52,4 +52,11 @@ return [
         'geocoder_rate_limit'    => (int) env('SMARTOH_GEOCODER_RATE_LIMIT_PER_MIN', 30),
     ],
 
+    'supabase' => [
+        'url'              => env('SUPABASE_URL', env('VITE_SUPABASE_URL', '')),
+        'anon_key'         => env('SUPABASE_ANON_KEY', env('VITE_SUPABASE_ANON_KEY', '')),
+        'service_role_key' => env('SUPABASE_SERVICE_ROLE_KEY', ''),
+        'jwt_secret'       => env('SUPABASE_JWT_SECRET', ''),
+    ],
+
 ];

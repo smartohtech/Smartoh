@@ -17,14 +17,34 @@
         } else {
             document.documentElement.classList.add('dark');
         }
+        this.$nextTick(() => {
+            document.querySelectorAll('[data-platform-sidebar-scroll]').forEach((el) => {
+                const saved = sessionStorage.getItem('smartoh_platform_sidebar_scroll_top');
+                if (saved !== null) {
+                    el.scrollTop = parseInt(saved, 10) || 0;
+                }
+                el.addEventListener('scroll', () => {
+                    sessionStorage.setItem('smartoh_platform_sidebar_scroll_top', String(el.scrollTop));
+                }, { passive: true });
+                el.querySelectorAll('a[href]').forEach((a) => {
+                    a.addEventListener('click', () => {
+                        sessionStorage.setItem('smartoh_platform_sidebar_scroll_top', String(el.scrollTop));
+                    });
+                });
+            });
+        });
     }
 }" x-init="init()" :class="{ 'dark': darkMode }">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>@yield('title', 'Platform Control Panel') - Smartoh Technologies</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
+    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
+    <script src="{{ asset('auth.js') }}" defer></script>
     <style>[x-cloak] { display: none !important; }</style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex antialiased selection:bg-cyan-600 selection:text-white">
@@ -45,7 +65,7 @@
     </div>
 
     <!-- Desktop Sidebar -->
-    <aside class="hidden lg:flex lg:flex-col w-64 bg-slate-900/95 border-r border-slate-800 shrink-0 sticky top-0 h-screen overflow-y-auto">
+    <aside data-platform-sidebar-scroll class="hidden lg:flex lg:flex-col w-64 bg-slate-900/95 border-r border-slate-800 shrink-0 sticky top-0 h-screen overflow-y-auto">
         <!-- Brand Header -->
         <div class="p-5 border-b border-slate-800/80 flex items-center space-x-3">
             <img src="{{ asset('images/smartoh_logo.jpeg') }}" alt="Smartoh Logo" class="w-8 h-8 rounded-lg object-contain bg-white p-0.5 border border-slate-700">

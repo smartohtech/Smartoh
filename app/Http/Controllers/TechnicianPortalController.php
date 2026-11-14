@@ -1,0 +1,1229 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AuditLog;
+use App\Models\Client;
+use App\Models\FiberInfrastructure;
+use App\Models\InstallationJob;
+use App\Models\InventoryItem;
+use App\Models\Invoice;
+use App\Models\LeaveApplication;
+use App\Models\MikroTikDevice;
+use App\Models\StaffAttendance;
+use App\Models\StaffLoan;
+use App\Models\StaffLoanRepayment;
+use App\Models\StaffRecord;
+use App\Models\SupportTicket;
+use App\Models\SystemNotification;
+use App\Models\Technician;
+use App\Models\Tenant;
+use App\Models\TenantHrLoanPolicy;
+use App\Models\User;
+use App\Services\Hr\StaffLoanCalculatorService;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+
+class TechnicianPortalController extends Controller
+{
+    public function __construct(protected StaffLoanCalculatorService $calculator)
+    {
+    }
+
+    /**
+     * Resolve and isolate the current Employee (Technician / Staff) profile and ISP Tenant context.
+     * Enforces:
+     * - Super Admin is strictly prevented from automatically accessing private employee salary & loan records (403).
+     * - Subscribers (clients) are blocked (403).
+     * - Cross-ISP access is prevented.
+     */
+    protected function resolveTechnicianContext(Request $request): array
+    {
+        $user = Auth::user();
+        if (!$user) {
+            abort(401);
+        }
+
+        if ($user->isSuperAdmin()) {
+            abort(403, 'Strict Privacy Isolation: Super Administrators do not have automatic access to private employee salary, loan, or personal records.');
+        }
+
+        if ($user->isClient()) {
+            abort(403, 'Subscribers cannot access the Smartoh Staff Portal.');
+        }
+
+        $tenantId = (int) $user->tenant_id;
+        if (!$tenantId) {
+            abort(403, 'Your employee account is not bound to an active ISP tenant.');
+        }
+
+        $tenant = Tenant::findOrFail($tenantId);
+
+        // Locate employee profile for authenticated user
+        $technician = Technician::withoutGlobalScopes()
+            ->with(['supervisor', 'department', 'site'])
+            ->where('tenant_id', $tenantId)
+            ->where('user_id', $user->id)
+            ->first();
+
+        // Allow ISP Admin to preview an employee's portal within their own ISP tenant if requested
+        if ($user->isIspAdmin()) {
+            if ($request->filled('preview_employee_id')) {
+                $previewId = (int) $request->query('preview_employee_id');
+                session(['active_preview_employee_id' => $previewId]);
+            } else {
+                $previewId = (int) session('active_preview_employee_id', 0);
+            }
+
+            if ($previewId > 0) {
+                $preview = Technician::withoutGlobalScopes()
+                    ->with(['supervisor', 'department', 'site'])
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $previewId)
+                    ->first();
+                if ($preview) {
+                    $technician = $preview;
+                }
+            }
+
+            // Prefer showing an employed staff member rather than the ISP Admin owner if no preview was selected
+            if (!$previewId) {
+                $firstEmployedStaff = Technician::withoutGlobalScopes()
+                    ->with(['supervisor', 'department', 'site'])
+                    ->where('tenant_id', $tenantId)
+                    ->whereHas('user', fn($q) => $q->whereNotIn('role', ['isp_admin', 'super_admin', 'client']))
+                    ->first();
+                if ($firstEmployedStaff) {
+                    $technician = $firstEmployedStaff;
+                }
+            }
+        }
+
+        if (!$technician) {
+            $staffCode = 'STF-' . $tenantId . '-' . str_pad((string) $user->id, 4, '0', STR_PAD_LEFT);
+            if (Technician::withoutGlobalScopes()->where('staff_id_number', $staffCode)->exists()) {
+                $staffCode = 'STF-' . $tenantId . '-' . $user->id . '-' . strtoupper(Str::random(3));
+            }
+
+            $mappedRole = in_array($user->role, array_keys(Technician::EMPLOYEE_ROLES), true)
+                ? $user->role
+                : 'technician';
+
+            $technician = Technician::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'user_id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'staff_id_number' => $staffCode,
+                'phone' => $user->phone ?: '+254700000000',
+                'employee_role' => $mappedRole,
+                'department_name' => 'Field Operations & Network Engineering',
+                'specialization' => 'Fiber FTTH, GPON & MikroTik Operations',
+                'job_title' => Technician::EMPLOYEE_ROLES[$mappedRole] ?? 'Field Network Engineer',
+                'assigned_zone' => 'Metro Core & FTTH Zones',
+                'employment_type' => 'full_time',
+                'employment_status' => 'active',
+                'portal_status' => 'active',
+                'activated_at' => now(),
+                'hire_date' => now()->subMonths(12)->toDateString(),
+                'basic_salary' => 55000.00,
+                'house_allowance' => 8000.00,
+                'transport_allowance' => 5000.00,
+                'currency' => 'KES',
+                'bank_name' => 'Equity Bank Kenya',
+                'bank_account_number' => '0180293847102',
+                'mpesa_payroll_phone' => $user->phone ?: '+254700000000',
+                'annual_leave_entitlement' => 21,
+                'annual_leave_used' => 3,
+                'sick_leave_entitlement' => 14,
+                'sick_leave_used' => 1,
+                'compassionate_leave_entitlement' => 7,
+                'compassionate_leave_used' => 0,
+                'paternity_maternity_entitlement' => 14,
+                'paternity_maternity_used' => 0,
+                'loan_eligible' => true,
+                'max_loan_multiplier' => 3.00,
+                'performance_rating' => 4.85,
+                'is_available' => true,
+                'last_active_at' => now(),
+            ]);
+        }
+
+        if (in_array($technician->portal_status, ['suspended', 'deactivated'], true)) {
+            abort(403, 'Your Staff Portal account has been ' . $technician->portal_status . ' by your ISP Employer.');
+        }
+
+        $policy = TenantHrLoanPolicy::forTenant($tenantId);
+
+        return [
+            'user' => $user,
+            'tenant' => $tenant,
+            'tenant_id' => $tenantId,
+            'technician' => $technician,
+            'policy' => $policy,
+        ];
+    }
+
+    /**
+     * Render the Standalone Smartoh Staff Portal (Employee Self-Service Portal).
+     */
+    public function index(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        /** @var Technician $technician */
+        $technician = $ctx['technician'];
+        /** @var Tenant $tenant */
+        $tenant = $ctx['tenant'];
+        /** @var TenantHrLoanPolicy $policy */
+        $policy = $ctx['policy'];
+        $tenantId = $ctx['tenant_id'];
+
+        $activeTab = $request->query('tab', 'dashboard');
+
+        // 1. Assigned Installation & Maintenance Jobs (Technician Workbench)
+        $jobs = InstallationJob::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->with(['client'])
+            ->orderByDesc('scheduled_at')
+            ->get();
+
+        $jobStats = [
+            'total' => $jobs->count(),
+            'pending' => $jobs->whereIn('status', ['scheduled', 'in_progress', 'pending'])->count(),
+            'completed' => $jobs->where('status', 'completed')->count(),
+            'overdue' => $jobs->filter(function ($j) {
+                return in_array($j->status, ['scheduled', 'in_progress', 'pending'], true)
+                    && $j->scheduled_at
+                    && $j->scheduled_at->isPast();
+            })->count(),
+        ];
+
+        // 2. Role-Adaptive Workbench Metrics for Non-Technician Roles (NOC, Billing, Support, Sales, Storekeeper, HR, etc.)
+        $roleWorkbench = $this->buildRoleWorkbenchData($technician, $tenantId);
+
+        // 3. Attendance & Working History
+        $todayAttendance = StaffAttendance::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->whereDate('work_date', now()->toDateString())
+            ->first();
+
+        $attendances = StaffAttendance::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->with('approver')
+            ->orderByDesc('work_date')
+            ->limit(45)
+            ->get();
+
+        // 4. Leave Applications & Balances
+        $leaves = LeaveApplication::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->with('reviewer')
+            ->orderByDesc('created_at')
+            ->get();
+
+        // 5. Staff Loans, Schedules & Repayments
+        $loans = StaffLoan::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->with(['schedules', 'repayments', 'reviewer', 'disburser'])
+            ->orderByDesc('created_at')
+            ->get();
+
+        $repayments = StaffLoanRepayment::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->with('loan')
+            ->orderByDesc('payment_date')
+            ->orderByDesc('id')
+            ->get();
+
+        // 6. Announcements, Authorized Documents & Notifications (Strictly non-confidential)
+        $announcements = StaffRecord::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('record_type', 'announcement')
+            ->where('is_confidential_admin_only', false)
+            ->where(function ($q) use ($technician) {
+                $q->whereNull('technician_id')->orWhere('technician_id', $technician->id);
+            })
+            ->latest()
+            ->limit(12)
+            ->get();
+
+        $documents = StaffRecord::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('is_confidential_admin_only', false)
+            ->where(function ($q) use ($technician) {
+                $q->where('technician_id', $technician->id)->orWhereNull('technician_id');
+            })
+            ->whereIn('record_type', ['document', 'payroll_record', 'performance_review', 'loan_agreement', 'award'])
+            ->latest()
+            ->get();
+
+        $notifications = SystemNotification::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where(function ($q) use ($ctx, $technician) {
+                $q->where('user_id', $ctx['user']->id)
+                  ->orWhere('user_id', $technician->user_id);
+            })
+            ->latest()
+            ->limit(30)
+            ->get();
+
+        $tenantStaffList = $ctx['user']->isIspAdmin()
+            ? Technician::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->orderBy('name')
+                ->get()
+            : collect([$technician]);
+
+        return view('technician_portal.index', compact(
+            'tenant',
+            'technician',
+            'policy',
+            'activeTab',
+            'jobs',
+            'jobStats',
+            'roleWorkbench',
+            'todayAttendance',
+            'attendances',
+            'leaves',
+            'loans',
+            'repayments',
+            'announcements',
+            'documents',
+            'notifications',
+            'tenantStaffList'
+        ));
+    }
+
+    /**
+     * Build dynamic role-specific workbench data so each employee role gets relevant tools.
+     */
+    protected function buildRoleWorkbenchData(Technician $technician, int $tenantId): array
+    {
+        $role = $technician->employee_role ?: 'technician';
+
+        $data = [
+            'role' => $role,
+            'role_label' => $technician->roleLabel(),
+            'is_field_role' => $technician->isFieldTechnicianRole(),
+            'metrics' => [],
+            'items' => [],
+        ];
+
+        try {
+            if (in_array($role, ['noc_engineer', 'network_admin'], true)) {
+                $routers = class_exists(MikroTikDevice::class)
+                    ? MikroTikDevice::withoutGlobalScopes()->where('tenant_id', $tenantId)->limit(10)->get()
+                    : collect();
+                $data['metrics'] = [
+                    ['label' => 'Monitored BNG / Routers', 'value' => $routers->count()],
+                    ['label' => 'Online Nodes', 'value' => $routers->where('status', 'online')->count()],
+                    ['label' => 'Assigned NOC Zone', 'value' => $technician->assigned_zone ?: 'Core NOC'],
+                ];
+                $data['items'] = $routers;
+            } elseif (in_array($role, ['billing_officer', 'finance_officer'], true)) {
+                $invoices = class_exists(Invoice::class)
+                    ? Invoice::withoutGlobalScopes()->where('tenant_id', $tenantId)->latest()->limit(10)->get()
+                    : collect();
+                $data['metrics'] = [
+                    ['label' => 'Recent Invoices', 'value' => $invoices->count()],
+                    ['label' => 'Unpaid Invoices', 'value' => $invoices->where('status', 'unpaid')->count()],
+                    ['label' => 'Finance Queue', 'value' => 'Active'],
+                ];
+                $data['items'] = $invoices;
+            } elseif (in_array($role, ['customer_support', 'sales_officer'], true)) {
+                $tickets = class_exists(SupportTicket::class)
+                    ? SupportTicket::withoutGlobalScopes()->with('client')->where('tenant_id', $tenantId)->latest()->limit(30)->get()
+                    : collect();
+                $clients = class_exists(Client::class)
+                    ? Client::withoutGlobalScopes()->where('tenant_id', $tenantId)->orderBy('name')->limit(100)->get()
+                    : collect();
+                $data['metrics'] = [
+                    ['label' => 'Total Subscriber Tickets', 'value' => $tickets->count()],
+                    ['label' => 'Open / In-Progress Tickets', 'value' => $tickets->whereIn('status', ['open', 'in_progress'])->count()],
+                    ['label' => 'Resolved Tickets', 'value' => $tickets->whereIn('status', ['resolved', 'closed'])->count()],
+                ];
+                $data['items'] = $tickets;
+                $data['clients'] = $clients;
+            } elseif ($role === 'storekeeper') {
+                $inventory = class_exists(InventoryItem::class)
+                    ? InventoryItem::withoutGlobalScopes()->where('tenant_id', $tenantId)->limit(10)->get()
+                    : collect();
+                $data['metrics'] = [
+                    ['label' => 'SKU Categories', 'value' => $inventory->count()],
+                    ['label' => 'Warehouse Site', 'value' => $technician->assigned_zone ?: 'Central Store'],
+                ];
+                $data['items'] = $inventory;
+            } else {
+                $subordinates = Technician::withoutGlobalScopes()
+                    ->where('tenant_id', $tenantId)
+                    ->where('supervisor_id', $technician->id)
+                    ->get();
+                $data['metrics'] = [
+                    ['label' => 'Direct Reports', 'value' => $subordinates->count()],
+                    ['label' => 'Department', 'value' => $technician->department_name ?: 'Operations'],
+                ];
+                $data['items'] = $subordinates;
+            }
+        } catch (\Throwable $e) {
+            // Safe fallback if optional table is empty
+        }
+
+        return $data;
+    }
+
+    /**
+     * Clock-In or Clock-Out Attendance.
+     */
+    public function clockAttendance(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+        $tenantId = $ctx['tenant_id'];
+
+        $action = $request->input('action') ?: $request->input('action_type', 'clock_in');
+        $workMode = $request->input('work_mode', 'field');
+        $location = $request->input('location_note') ?: $request->input('check_in_location', 'Main POP / Field Dispatch');
+
+        $today = now()->toDateString();
+        $attendance = StaffAttendance::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->whereDate('work_date', $today)
+            ->first();
+
+        if ($action === 'clock_in') {
+            if (!$attendance) {
+                $attendance = StaffAttendance::withoutGlobalScopes()->create([
+                    'tenant_id' => $tenantId,
+                    'technician_id' => $technician->id,
+                    'site_id' => $technician->site_id,
+                    'work_date' => $today,
+                    'clock_in_at' => now(),
+                    'status' => 'present',
+                    'work_mode' => $workMode,
+                    'check_in_location' => $location,
+                    'notes' => $request->input('notes'),
+                ]);
+            }
+            $technician->update(['is_available' => true, 'last_active_at' => now()]);
+            $msg = 'Shift clock-in recorded at ' . now()->format('H:i') . '.';
+        } else {
+            if (!$attendance) {
+                return back()->with('error', 'Please clock in first before clocking out.');
+            }
+            $clockIn = $attendance->clock_in_at ?: now()->subHours(8);
+            $hours = round(max(0.1, $clockIn->diffInMinutes(now()) / 60.0), 2);
+            $attendance->update([
+                'clock_out_at' => now(),
+                'hours_worked' => $hours,
+                'notes' => $request->input('notes') ?: $attendance->notes,
+            ]);
+            $msg = "Shift clock-out recorded at " . now()->format('H:i') . " ({$hours} hrs worked).";
+        }
+
+        AuditLog::create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'event' => 'staff_portal.attendance.' . $action,
+            'auditable_type' => StaffAttendance::class,
+            'auditable_id' => $attendance->id,
+            'new_values' => ['work_date' => $today, 'action' => $action, 'work_mode' => $workMode],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'attendance'])->with('success', $msg);
+    }
+
+    /**
+     * Submit an Attendance Correction Request for Supervisor / ISP Admin approval (Requirement 6B & 7).
+     */
+    public function requestAttendanceCorrection(Request $request, $attendanceId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $attendance = StaffAttendance::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->where('technician_id', $ctx['technician']->id)
+            ->findOrFail((int) $attendanceId);
+
+        $validated = $request->validate([
+            'requested_clock_in'  => 'required|string|max:30',
+            'requested_clock_out' => 'required|string|max:30',
+            'correction_reason'   => 'required|string|max:500',
+        ]);
+
+        $dateStr = $attendance->work_date->toDateString();
+        $reqIn = Carbon::parse($dateStr . ' ' . $validated['requested_clock_in']);
+        $reqOut = Carbon::parse($dateStr . ' ' . $validated['requested_clock_out']);
+
+        $attendance->update([
+            'correction_requested' => true,
+            'requested_clock_in_at' => $reqIn,
+            'requested_clock_out_at' => $reqOut,
+            'correction_reason' => $validated['correction_reason'],
+            'correction_status' => 'pending',
+        ]);
+
+        AuditLog::create([
+            'tenant_id' => $ctx['tenant_id'],
+            'user_id' => $ctx['user']->id,
+            'event' => 'staff_portal.attendance.correction_requested',
+            'auditable_type' => StaffAttendance::class,
+            'auditable_id' => $attendance->id,
+            'new_values' => [
+                'work_date' => $dateStr,
+                'requested_clock_in_at' => $reqIn->toDateTimeString(),
+                'requested_clock_out_at' => $reqOut->toDateTimeString(),
+                'reason' => $validated['correction_reason'],
+            ],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'attendance'])
+            ->with('success', 'Attendance correction request submitted to your supervisor / ISP Admin for approval.');
+    }
+
+    /**
+     * Technician Workbench: Update Installation / Maintenance Job Progress, GPS Check-in, Equipment Used & Customer Signature (Requirement 6G).
+     */
+    public function updateWorkbenchJob(Request $request, $jobId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $job = InstallationJob::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->where('technician_id', $ctx['technician']->id)
+            ->findOrFail((int) $jobId);
+
+        $validated = $request->validate([
+            'status'                  => 'required|in:scheduled,in_progress,completed',
+            'fiber_cable_meters'      => 'nullable|numeric|min:0|max:10000',
+            'optical_power_rx_dbm'    => 'nullable|numeric|min:-50|max:10',
+            'installed_cpe_serial'    => 'nullable|string|max:100',
+            'installed_ont_serial'    => 'nullable|string|max:100',
+            'equipment_used'          => 'nullable|string|max:500',
+            'gps_checkin_lat'         => 'nullable|numeric',
+            'gps_checkin_lng'         => 'nullable|numeric',
+            'customer_signature_name' => 'nullable|string|max:120',
+            'technician_notes'        => 'nullable|string|max:1500',
+        ]);
+
+        $equipmentList = !empty($validated['equipment_used'])
+            ? array_values(array_filter(array_map('trim', explode(',', $validated['equipment_used']))))
+            : ($job->equipment_used_json ?? []);
+
+        $job->update([
+            'status' => $validated['status'],
+            'fiber_cable_meters' => $validated['fiber_cable_meters'] ?? $job->fiber_cable_meters,
+            'optical_power_rx_dbm' => $validated['optical_power_rx_dbm'] ?? $job->optical_power_rx_dbm,
+            'installed_cpe_serial' => $validated['installed_cpe_serial'] ?? $job->installed_cpe_serial,
+            'installed_ont_serial' => $validated['installed_ont_serial'] ?? $job->installed_ont_serial,
+            'equipment_used_json' => $equipmentList,
+            'gps_checkin_lat' => $validated['gps_checkin_lat'] ?? $job->gps_checkin_lat,
+            'gps_checkin_lng' => $validated['gps_checkin_lng'] ?? $job->gps_checkin_lng,
+            'gps_checked_in_at' => (!empty($validated['gps_checkin_lat']) && !$job->gps_checked_in_at) ? now() : $job->gps_checked_in_at,
+            'customer_signature_name' => $validated['customer_signature_name'] ?? $job->customer_signature_name,
+            'technician_notes' => $validated['technician_notes'] ?? $job->technician_notes,
+            'completed_at' => $validated['status'] === 'completed' ? ($job->completed_at ?: now()) : null,
+        ]);
+
+        AuditLog::create([
+            'tenant_id' => $ctx['tenant_id'],
+            'user_id' => $ctx['user']->id,
+            'event' => 'staff_portal.workbench_job.updated',
+            'auditable_type' => InstallationJob::class,
+            'auditable_id' => $job->id,
+            'new_values' => [
+                'job_number' => $job->job_number,
+                'status' => $job->status,
+                'optical_power_rx_dbm' => $job->optical_power_rx_dbm,
+                'customer_signature_name' => $job->customer_signature_name,
+            ],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'jobs'])
+            ->with('success', "Job {$job->job_number} updated ({$job->status}).");
+    }
+
+    /**
+     * Customer Care Portal: Log a new Subscriber Support Ticket directly from the Customer Care Workbench.
+     */
+    public function storeCustomerCareTicket(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $tenantId = $ctx['tenant_id'];
+        $technician = $ctx['technician'];
+
+        $validated = $request->validate([
+            'client_id' => 'nullable|integer',
+            'subject' => 'required|string|max:180',
+            'category' => 'nullable|string|max:80',
+            'priority' => 'required|in:low,medium,high,critical',
+            'description' => 'required|string|max:2000',
+        ]);
+
+        $ticketNumber = 'TKT-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+
+        $ticket = SupportTicket::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'client_id' => !empty($validated['client_id']) ? (int) $validated['client_id'] : null,
+            'assigned_to' => $technician->user_id ?: $ctx['user']->id,
+            'ticket_number' => $ticketNumber,
+            'subject' => $validated['subject'],
+            'category' => $validated['category'] ?? 'Technical Support',
+            'priority' => $validated['priority'],
+            'status' => 'open',
+            'description' => $validated['description'],
+        ]);
+
+        AuditLog::log('customer_care.ticket_created', $ticket, null, [
+            'ticket_number' => $ticketNumber,
+            'subject' => $ticket->subject,
+            'created_by_staff' => $technician->staff_id_number,
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'jobs'])
+            ->with('success', "Support Ticket {$ticketNumber} logged on Customer Care Desk.");
+    }
+
+    /**
+     * Customer Care Portal: Update Subscriber Ticket Status & Resolution Notes from the Customer Care Workbench.
+     */
+    public function updateCustomerCareTicket(Request $request, $ticketId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $tenantId = $ctx['tenant_id'];
+        $technician = $ctx['technician'];
+
+        $ticket = SupportTicket::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->findOrFail((int) $ticketId);
+
+        $validated = $request->validate([
+            'status' => 'required|in:open,in_progress,resolved,closed',
+            'resolution_notes' => 'nullable|string|max:1500',
+        ]);
+
+        $desc = $ticket->description;
+        if (!empty($validated['resolution_notes'])) {
+            $desc .= "\n[" . now()->format('d M H:i') . " - {$technician->name} ({$technician->staff_id_number})]: " . trim($validated['resolution_notes']);
+        }
+
+        $ticket->update([
+            'status' => $validated['status'],
+            'description' => $desc,
+            'resolved_at' => in_array($validated['status'], ['resolved', 'closed'], true) ? now() : null,
+        ]);
+
+        AuditLog::log('customer_care.ticket_updated', $ticket, null, [
+            'ticket_number' => $ticket->ticket_number ?? $ticket->id,
+            'status' => $validated['status'],
+            'updated_by_staff' => $technician->staff_id_number,
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'jobs'])
+            ->with('success', "Support Ticket updated to '{$validated['status']}' by {$technician->name}.");
+    }
+
+    /**
+     * Update Employee personal contact & emergency details (Sensitive HR/Salary fields require employer authorization).
+     */
+    public function updateProfile(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+
+        $validated = $request->validate([
+            'phone' => 'required|string|max:50',
+            'email' => 'nullable|email|max:150',
+            'national_id' => 'nullable|string|max:60',
+            'emergency_contact_name' => 'nullable|string|max:160',
+            'emergency_contact_phone' => 'nullable|string|max:60',
+            'bank_name' => 'nullable|string|max:120',
+            'bank_account_number' => 'nullable|string|max:80',
+            'mpesa_payroll_phone' => 'nullable|string|max:50',
+            'mfa_enabled' => 'nullable|boolean',
+        ]);
+
+        $technician->update([
+            'phone' => $validated['phone'],
+            'email' => $validated['email'] ?? $technician->email,
+            'national_id' => $validated['national_id'] ?? $technician->national_id,
+            'emergency_contact_name' => $validated['emergency_contact_name'] ?? $technician->emergency_contact_name,
+            'emergency_contact_phone' => $validated['emergency_contact_phone'] ?? $technician->emergency_contact_phone,
+            'bank_name' => $validated['bank_name'] ?? $technician->bank_name,
+            'bank_account_number' => $validated['bank_account_number'] ?? $technician->bank_account_number,
+            'mpesa_payroll_phone' => $validated['mpesa_payroll_phone'] ?? $technician->mpesa_payroll_phone,
+            'mfa_enabled' => $request->boolean('mfa_enabled', $technician->mfa_enabled),
+        ]);
+
+        $ctx['user']->update(['phone' => $validated['phone']]);
+
+        AuditLog::create([
+            'tenant_id' => $ctx['tenant_id'],
+            'user_id' => $ctx['user']->id,
+            'event' => 'staff_portal.profile.updated',
+            'auditable_type' => Technician::class,
+            'auditable_id' => $technician->id,
+            'new_values' => $validated,
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'profile'])
+            ->with('success', 'Your personal contact, bank disbursement, and security preferences have been updated.');
+    }
+
+    /**
+     * Submit a new Leave Application from the Staff Portal.
+     */
+    public function submitLeave(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+        $tenantId = $ctx['tenant_id'];
+
+        $allowedCategories = implode(',', array_keys(LeaveApplication::CATEGORIES));
+        $validated = $request->validate([
+            'leave_category' => "required|string|in:{$allowedCategories}",
+            'other_category_specify' => 'nullable|string|max:120',
+            'start_date' => 'required|date',
+            'return_date' => 'required|date|after_or_equal:start_date',
+            'reason' => 'required|string|max:2000',
+            'handover_notes' => 'nullable|string|max:1000',
+            'attachment' => 'nullable|file|mimes:pdf,jpg,jpeg,png,doc,docx|max:5120',
+            'supporting_document' => 'nullable|file|mimes:pdf,jpg,jpeg,png,doc,docx|max:5120',
+        ]);
+
+        $workingDays = $this->calculator->calculateWorkingDays($validated['start_date'], $validated['return_date']);
+
+        if ($validated['leave_category'] === 'annual' && $workingDays > $technician->availableAnnualLeave()) {
+            return back()->withInput()->with('error', "Requested {$workingDays} working days exceeds your available Annual Leave balance ({$technician->availableAnnualLeave()} days).");
+        }
+        if ($validated['leave_category'] === 'sick' && $workingDays > $technician->availableSickLeave()) {
+            return back()->withInput()->with('error', "Requested {$workingDays} working days exceeds your available Sick Leave balance ({$technician->availableSickLeave()} days).");
+        }
+        if ($validated['leave_category'] === 'compassionate' && $workingDays > $technician->availableCompassionateLeave()) {
+            return back()->withInput()->with('error', "Requested {$workingDays} working days exceeds your available Compassionate Leave balance ({$technician->availableCompassionateLeave()} days).");
+        }
+
+        $docPath = null;
+        $docName = null;
+        $uploadedFile = $request->file('attachment') ?: $request->file('supporting_document');
+        if ($uploadedFile) {
+            $docName = $uploadedFile->getClientOriginalName();
+            $docPath = $uploadedFile->store("tenants/{$tenantId}/hr_leaves", 'public');
+        }
+
+        $ref = 'LV-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+
+        $leave = LeaveApplication::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'technician_id' => $technician->id,
+            'user_id' => $ctx['user']->id,
+            'reference_number' => $ref,
+            'leave_category' => $validated['leave_category'],
+            'other_category_specify' => $validated['other_category_specify'] ?? null,
+            'start_date' => $validated['start_date'],
+            'return_date' => $validated['return_date'],
+            'requested_working_days' => $workingDays,
+            'reason' => $validated['reason'],
+            'handover_notes' => $validated['handover_notes'] ?? null,
+            'supporting_document_path' => $docPath,
+            'supporting_document_name' => $docName,
+            'status' => 'pending',
+        ]);
+
+        SystemNotification::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'title' => "Leave Application Submitted ({$ref})",
+            'message' => "Your {$leave->categoryLabel()} request for {$workingDays} working day(s) ({$validated['start_date']} to {$validated['return_date']}) has been routed to ISP Admin for approval.",
+            'type' => 'info',
+            'action_url' => route('technician.portal', ['tab' => 'leaves']),
+        ]);
+
+        AuditLog::create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'event' => 'hr.leave.submitted',
+            'auditable_type' => LeaveApplication::class,
+            'auditable_id' => $leave->id,
+            'new_values' => [
+                'reference_number' => $ref,
+                'category' => $leave->leave_category,
+                'start_date' => $validated['start_date'],
+                'return_date' => $validated['return_date'],
+                'requested_working_days' => $workingDays,
+            ],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'leaves'])
+            ->with('success', "Leave application {$ref} ({$workingDays} working days) submitted for employer approval.");
+    }
+
+    /**
+     * Withdraw a pending Leave Application.
+     */
+    public function withdrawLeave(Request $request, $leaveId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $leave = LeaveApplication::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->where('technician_id', $ctx['technician']->id)
+            ->findOrFail((int) $leaveId);
+
+        if ($leave->status !== 'pending') {
+            return back()->with('error', 'Only pending leave applications can be withdrawn.');
+        }
+
+        $leave->update(['status' => 'withdrawn']);
+
+        AuditLog::create([
+            'tenant_id' => $ctx['tenant_id'],
+            'user_id' => $ctx['user']->id,
+            'event' => 'hr.leave.withdrawn',
+            'auditable_type' => LeaveApplication::class,
+            'auditable_id' => $leave->id,
+            'new_values' => ['status' => 'withdrawn'],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'leaves'])
+            ->with('success', "Leave application {$leave->reference_number} has been withdrawn.");
+    }
+
+    /**
+     * Authoritative Backend Loan Interest & Amortization Preview Endpoint.
+     */
+    public function calculateLoanPreview(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+        $policy = $ctx['policy'];
+
+        $validated = $request->validate([
+            'principal' => 'required|numeric|min:500|max:10000000',
+            'annual_interest_rate' => 'required|numeric|min:0|max:100',
+            'duration_months' => 'required|integer|min:1|max:60',
+            'method' => 'required|in:flat_rate,reducing_balance',
+            'preferred_deduction_pct' => 'required|numeric|min:1|max:100',
+        ]);
+
+        $result = $this->calculator->calculate(
+            principal: (float) $validated['principal'],
+            annualInterestRate: (float) $validated['annual_interest_rate'],
+            durationMonths: (int) $validated['duration_months'],
+            method: $validated['method'],
+            basicSalary: (float) $technician->basic_salary,
+            preferredDeductionPct: (float) $validated['preferred_deduction_pct'],
+            maxPolicyDeductionPct: (float) $policy->max_salary_deduction_pct,
+            maxPolicyMonths: (int) $policy->max_repayment_months
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * Submit a Staff Loan or Salary Advance Application from the Staff Portal.
+     */
+    public function submitLoan(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+        $policy = $ctx['policy'];
+        $tenantId = $ctx['tenant_id'];
+
+        if (!$technician->loan_eligible) {
+            return back()->with('error', 'Your employment profile is not currently eligible for staff loans. Please contact ISP HR Administration.');
+        }
+
+        $allowedCategories = implode(',', array_keys(StaffLoan::CATEGORIES));
+        $validated = $request->validate([
+            'loan_category' => "required|string|in:{$allowedCategories}",
+            'other_category_specify' => 'nullable|string|max:120',
+            'requested_amount' => 'required|numeric|min:500',
+            'requested_duration_months' => 'required|integer|min:1|max:' . (int) $policy->max_repayment_months,
+            'interest_method' => 'nullable|in:flat_rate,reducing_balance',
+            'requested_interest_method' => 'nullable|in:flat_rate,reducing_balance',
+            'preferred_deduction_percent' => 'nullable|numeric|min:1|max:100',
+            'preferred_deduction_pct' => 'nullable|numeric|min:1|max:100',
+            'purpose' => 'required|string|max:2000',
+            'supporting_document' => 'nullable|file|mimes:pdf,jpg,jpeg,png,doc,docx|max:5120',
+        ]);
+
+        $interestMethod = $validated['interest_method'] ?? $validated['requested_interest_method'] ?? $policy->default_interest_method;
+        $preferredPct = (float) ($validated['preferred_deduction_percent'] ?? $validated['preferred_deduction_pct'] ?? 15.0);
+        $allowedRates = $policy->allowedDeductionRates();
+
+        if ($preferredPct > (float) $policy->max_salary_deduction_pct) {
+            return back()->withInput()->with('error', "Selected salary deduction rate ({$preferredPct}%) exceeds the maximum permitted ISP policy limit ({$policy->max_salary_deduction_pct}%).");
+        }
+        if (!$policy->allow_custom_deduction_rate && !in_array($preferredPct, $allowedRates, false)) {
+            return back()->withInput()->with('error', 'Please select one of the permitted salary deduction percentages (' . implode('%, ', $allowedRates) . '%).');
+        }
+
+        $maxEligible = $technician->maxEligibleLoanAmount($policy);
+        if ((float) $validated['requested_amount'] > $maxEligible && $maxEligible > 0) {
+            return back()->withInput()->with('error', 'Requested amount (' . $technician->currency . ' ' . number_format((float) $validated['requested_amount'], 2) . ') exceeds your available loan eligibility limit of ' . $technician->currency . ' ' . number_format($maxEligible, 2) . '.');
+        }
+
+        $applicableInterestRate = $policy->interestRateForCategory($validated['loan_category']);
+
+        $calc = $this->calculator->calculate(
+            principal: (float) $validated['requested_amount'],
+            annualInterestRate: $applicableInterestRate,
+            durationMonths: (int) $validated['requested_duration_months'],
+            method: $interestMethod,
+            basicSalary: (float) $technician->basic_salary,
+            preferredDeductionPct: $preferredPct,
+            maxPolicyDeductionPct: (float) $policy->max_salary_deduction_pct,
+            maxPolicyMonths: (int) $policy->max_repayment_months
+        );
+
+        $docPath = null;
+        $docName = null;
+        if ($request->hasFile('supporting_document')) {
+            $file = $request->file('supporting_document');
+            $docName = $file->getClientOriginalName();
+            $docPath = $file->store("tenants/{$tenantId}/hr_loans", 'public');
+        }
+
+        $loanNumber = 'LN-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+
+        $loan = StaffLoan::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'technician_id' => $technician->id,
+            'user_id' => $ctx['user']->id,
+            'loan_number' => $loanNumber,
+            'loan_category' => $validated['loan_category'],
+            'other_category_specify' => $validated['other_category_specify'] ?? null,
+            'purpose' => $validated['purpose'],
+            'supporting_document_path' => $docPath,
+            'supporting_document_name' => $docName,
+            'requested_amount' => $calc['principal'],
+            'requested_duration_months' => $calc['duration_months'],
+            'requested_interest_rate' => $calc['annual_interest_rate'],
+            'requested_interest_method' => $calc['method'],
+            'preferred_deduction_pct' => $calc['preferred_deduction_pct'],
+            'preferred_monthly_deduction_amount' => $calc['preferred_monthly_deduction_amount'],
+            'estimated_total_interest' => $calc['total_interest'],
+            'estimated_total_repayment' => $calc['total_repayment'],
+            'estimated_monthly_installment' => $calc['monthly_installment'],
+            'status' => 'pending_review',
+        ]);
+
+        SystemNotification::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'title' => "Staff Loan Application Submitted ({$loanNumber})",
+            'message' => "Your {$loan->categoryLabel()} application for {$technician->currency} " . number_format($calc['principal'], 2) . " ({$calc['duration_months']} months, preferred deduction {$calc['preferred_deduction_pct']}%) is pending ISP Admin review.",
+            'type' => 'info',
+            'action_url' => route('technician.portal', ['tab' => 'loans']),
+        ]);
+
+        AuditLog::create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'event' => 'hr.loan.submitted',
+            'auditable_type' => StaffLoan::class,
+            'auditable_id' => $loan->id,
+            'new_values' => [
+                'loan_number' => $loanNumber,
+                'category' => $loan->loan_category,
+                'requested_amount' => $calc['principal'],
+                'duration_months' => $calc['duration_months'],
+                'interest_rate' => $calc['annual_interest_rate'],
+                'interest_method' => $calc['method'],
+                'preferred_deduction_pct' => $calc['preferred_deduction_pct'],
+                'preferred_monthly_deduction_amount' => $calc['preferred_monthly_deduction_amount'],
+                'estimated_total_repayment' => $calc['total_repayment'],
+            ],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'loans'])
+            ->with('success', "Staff loan application {$loanNumber} submitted! Final loan terms and salary deduction rate are subject to ISP Admin approval.");
+    }
+
+    /**
+     * Withdraw a pending Staff Loan Application.
+     */
+    public function withdrawLoan(Request $request, $loanId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $loan = StaffLoan::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->where('technician_id', $ctx['technician']->id)
+            ->findOrFail((int) $loanId);
+
+        if (!in_array($loan->status, ['pending_review', 'pending_approval'], true)) {
+            return back()->with('error', 'Only pending loan applications can be withdrawn.');
+        }
+
+        $loan->update(['status' => 'withdrawn']);
+
+        AuditLog::create([
+            'tenant_id' => $ctx['tenant_id'],
+            'user_id' => $ctx['user']->id,
+            'event' => 'hr.loan.withdrawn',
+            'auditable_type' => StaffLoan::class,
+            'auditable_id' => $loan->id,
+            'new_values' => ['status' => 'withdrawn'],
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'loans'])
+            ->with('success', "Loan application {$loan->loan_number} has been withdrawn.");
+    }
+
+    /**
+     * Download / View Printable Staff Loan Statement & Signed Loan Agreement.
+     */
+    public function downloadLoanStatement(Request $request, $loanId)
+    {
+        $user = Auth::user();
+        if (!$user || $user->isSuperAdmin()) {
+            abort(403, 'Strict Privacy Isolation: Unauthorized access to private staff loan statement.');
+        }
+
+        $loan = StaffLoan::withoutGlobalScopes()
+            ->where('tenant_id', (int) $user->tenant_id)
+            ->findOrFail((int) $loanId);
+
+        if (!$user->isIspAdmin()) {
+            $tech = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $user->tenant_id)
+                ->where('user_id', $user->id)
+                ->first();
+            if (!$tech || (int) $loan->technician_id !== (int) $tech->id) {
+                abort(403, 'You are only authorized to access your own staff loan statements.');
+            }
+        }
+
+        $loan->load(['technician.user', 'schedules', 'repayments.recordedBy', 'reviewer', 'disburser']);
+        $technician = $loan->technician;
+        $policy = TenantHrLoanPolicy::forTenant((int) $loan->tenant_id);
+
+        $previewSchedule = [];
+        if ($loan->schedules->isEmpty()) {
+            $calc = $this->calculator->calculate(
+                principal: (float) ($loan->approved_amount ?? $loan->requested_amount),
+                annualInterestRate: (float) ($loan->approved_interest_rate ?? $loan->requested_interest_rate),
+                durationMonths: (int) ($loan->approved_duration_months ?? $loan->requested_duration_months),
+                method: (string) ($loan->approved_interest_method ?? $loan->requested_interest_method),
+                basicSalary: (float) ($loan->technician?->basic_salary ?? 0),
+                preferredDeductionPct: (float) ($loan->approved_deduction_pct ?? $loan->preferred_deduction_pct),
+                maxPolicyDeductionPct: (float) $policy->max_salary_deduction_pct,
+                maxPolicyMonths: (int) $policy->max_repayment_months
+            );
+            $previewSchedule = $calc['schedule'];
+        }
+
+        return view('technician_portal.loan_statement', compact('loan', 'technician', 'previewSchedule'));
+    }
+
+    /**
+     * Stream / View Supporting Document for a Leave Application (Tenant-Isolated for Employee & ISP Admin).
+     */
+    public function downloadLeaveAttachment(Request $request, $leaveId)
+    {
+        $user = Auth::user();
+        if (!$user || $user->isSuperAdmin()) {
+            abort(403, 'Strict Privacy Isolation: Unauthorized access to private employee leave document.');
+        }
+
+        $leave = LeaveApplication::withoutGlobalScopes()
+            ->where('tenant_id', (int) $user->tenant_id)
+            ->findOrFail((int) $leaveId);
+
+        if (!in_array($user->role, ['isp_admin', 'tenant_admin'], true)) {
+            $tech = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $user->tenant_id)
+                ->where('user_id', $user->id)
+                ->first();
+            if (!$tech || (int) $leave->technician_id !== (int) $tech->id) {
+                abort(403, 'You are only authorized to view your own leave supporting documents.');
+            }
+        }
+
+        $path = $leave->supporting_document_path ?: $leave->attachment_path;
+        if (!$path) {
+            abort(404, 'No supporting document attached to this leave application.');
+        }
+
+        return $this->streamStoredDocument($path, $leave->supporting_document_name ?: basename($path));
+    }
+
+    /**
+     * Stream / View Supporting Document for a Staff Loan Application (Tenant-Isolated for Employee & ISP Admin).
+     */
+    public function downloadLoanAttachment(Request $request, $loanId)
+    {
+        $user = Auth::user();
+        if (!$user || $user->isSuperAdmin()) {
+            abort(403, 'Strict Privacy Isolation: Unauthorized access to private employee loan document.');
+        }
+
+        $loan = StaffLoan::withoutGlobalScopes()
+            ->where('tenant_id', (int) $user->tenant_id)
+            ->findOrFail((int) $loanId);
+
+        if (!in_array($user->role, ['isp_admin', 'tenant_admin'], true)) {
+            $tech = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $user->tenant_id)
+                ->where('user_id', $user->id)
+                ->first();
+            if (!$tech || (int) $loan->technician_id !== (int) $tech->id) {
+                abort(403, 'You are only authorized to view your own loan supporting documents.');
+            }
+        }
+
+        if (!$loan->supporting_document_path) {
+            abort(404, 'No supporting document attached to this loan application.');
+        }
+
+        return $this->streamStoredDocument($loan->supporting_document_path, $loan->supporting_document_name ?: basename($loan->supporting_document_path));
+    }
+
+    /**
+     * Stream / View HR Document / Staff Record Attachment (Tenant-Isolated).
+     */
+    public function downloadStaffRecordAttachment(Request $request, $recordId)
+    {
+        $user = Auth::user();
+        if (!$user || $user->isSuperAdmin()) {
+            abort(403, 'Strict Privacy Isolation: Unauthorized access to private staff record.');
+        }
+
+        $record = StaffRecord::withoutGlobalScopes()
+            ->where('tenant_id', (int) $user->tenant_id)
+            ->findOrFail((int) $recordId);
+
+        if (!in_array($user->role, ['isp_admin', 'tenant_admin'], true)) {
+            if ($record->is_confidential_admin_only) {
+                abort(403, 'This record is restricted to ISP Administration.');
+            }
+            $tech = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $user->tenant_id)
+                ->where('user_id', $user->id)
+                ->first();
+            if ($record->technician_id && (!$tech || (int) $record->technician_id !== (int) $tech->id)) {
+                abort(403, 'Unauthorized access to another employee\'s document.');
+            }
+        }
+
+        if (!$record->file_path) {
+            abort(404, 'No file attached to this HR record.');
+        }
+
+        return $this->streamStoredDocument($record->file_path, $record->file_name ?: basename($record->file_path));
+    }
+
+    /**
+     * Fallback route for /storage/{path} when Windows public/storage symlink is unavailable.
+     */
+    public function serveStorageFile(Request $request, string $path)
+    {
+        $cleanPath = ltrim(str_replace(['..', '\\'], ['', '/'], $path), '/');
+        return $this->streamStoredDocument($cleanPath, basename($cleanPath));
+    }
+
+    /**
+     * Locate a stored document across public and local storage disks and stream it inline to the browser.
+     */
+    protected function streamStoredDocument(string $relativePath, string $downloadName)
+    {
+        $cleanPath = ltrim(str_replace(['..', '\\'], ['', '/'], $relativePath), '/');
+
+        $candidates = [
+            storage_path('app/public/' . $cleanPath),
+            storage_path('app/private/' . $cleanPath),
+            storage_path('app/' . $cleanPath),
+            public_path('storage/' . $cleanPath),
+        ];
+
+        foreach ($candidates as $fullPath) {
+            if (is_file($fullPath) && is_readable($fullPath)) {
+                return response()->file($fullPath, [
+                    'Content-Disposition' => 'inline; filename="' . addslashes($downloadName) . '"',
+                ]);
+            }
+        }
+
+        abort(404, 'Requested supporting document could not be found on storage.');
+    }
+
+    /**
+     * Submit an Employee Document Request (e.g. Payslip, Employment Verification Letter, Tax Card).
+     */
+    public function requestDocument(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+        $tenantId = $ctx['tenant_id'];
+
+        $validated = $request->validate([
+            'document_type' => 'required|string|max:80',
+            'notes' => 'required|string|max:500',
+        ]);
+
+        $record = StaffRecord::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'technician_id' => $technician->id,
+            'created_by_user_id' => $ctx['user']->id,
+            'record_type' => 'document',
+            'title' => 'Document Request: ' . $validated['document_type'],
+            'description' => $validated['notes'],
+            'severity_or_rating' => 'pending_request',
+            'is_confidential_admin_only' => false,
+        ]);
+
+        AuditLog::create([
+            'tenant_id' => $tenantId,
+            'user_id' => $ctx['user']->id,
+            'event' => 'staff_portal.document.requested',
+            'auditable_type' => StaffRecord::class,
+            'auditable_id' => $record->id,
+            'new_values' => $validated,
+            'ip_address' => $request->ip(),
+            'user_agent' => (string) $request->userAgent(),
+        ]);
+
+        return redirect()->route('technician.portal', ['tab' => 'documents'])
+            ->with('success', 'Your HR document request has been submitted to ISP Administration.');
+    }
+
+    /**
+     * Mark an in-app notification as read.
+     */
+    public function markNotificationRead(Request $request, $notificationId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $notification = SystemNotification::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->findOrFail((int) $notificationId);
+
+        $notification->update([
+            'is_read' => true,
+            'read_at' => now(),
+        ]);
+
+        return back()->with('success', 'Notification marked as read.');
+    }
+}

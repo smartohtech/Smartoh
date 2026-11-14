@@ -9,10 +9,20 @@
             <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">Field Operations &amp; Installation Work Orders</h1>
             <p class="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 mt-1">Technician dispatch, fiber drop measurements, and optical power evidence verification.</p>
         </div>
-        <button @click="jobModal = true" class="px-4 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition self-start sm:self-auto">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
-            <span>Dispatch Work Order</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            <a href="{{ route('technician.portal') }}" class="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 text-xs font-bold rounded-xl flex items-center space-x-1.5 transition">
+                <span>Technician Self-Service Portal</span>
+            </a>
+            @if(in_array(auth()->user()->role ?? '', ['isp_admin', 'tenant_admin']))
+                <a href="{{ route('admin.hr-loans.index') }}" class="px-3.5 py-2.5 bg-indigo-600/90 hover:bg-indigo-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-indigo-600/20 flex items-center space-x-1.5 transition">
+                    <span>HR, Leave &amp; Staff Loans Center</span>
+                </a>
+            @endif
+            <button @click="jobModal = true" class="px-4 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                <span>Dispatch Work Order</span>
+            </button>
+        </div>
     </div>
 
     <!-- Jobs Table -->

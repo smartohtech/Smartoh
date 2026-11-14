@@ -1,4 +1,5 @@
 import './bootstrap';
+import './auth';
 import Alpine from 'alpinejs';
 import Chart from 'chart.js/auto';
 

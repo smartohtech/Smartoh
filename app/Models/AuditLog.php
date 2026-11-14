@@ -91,4 +91,26 @@ class AuditLog extends Model
     {
         return $this->belongsTo(Tenant::class);
     }
+
+    /**
+     * Convenience helper to record an immutable audit trail entry.
+     */
+    public static function log(string $event, ?Model $auditable = null, ?array $oldValues = null, ?array $newValues = null): self
+    {
+        $user = auth()->user();
+        $tenantId = $auditable?->tenant_id
+            ?? ($user?->tenant_id ?? (app()->bound('current_tenant_id') ? app('current_tenant_id') : null));
+
+        return static::create([
+            'tenant_id' => $tenantId,
+            'user_id' => $user?->id,
+            'event' => $event,
+            'auditable_type' => $auditable ? get_class($auditable) : null,
+            'auditable_id' => $auditable?->getKey(),
+            'old_values' => $oldValues,
+            'new_values' => $newValues,
+            'ip_address' => request()?->ip(),
+            'user_agent' => (string) (request()?->userAgent() ?? ''),
+        ]);
+    }
 }

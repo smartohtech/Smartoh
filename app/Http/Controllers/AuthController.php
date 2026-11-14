@@ -155,4 +155,70 @@ class AuthController extends Controller
 
         return redirect()->route('login');
     }
+
+    /**
+     * Synchronize a Supabase Auth session from auth.js with the application session.
+     */
+    public function supabaseCallback(Request $request)
+    {
+        $data = $request->validate([
+            'email'            => 'required|email',
+            'password'         => 'nullable|string',
+            'access_token'     => 'nullable|string',
+            'supabase_user_id' => 'nullable|string',
+            'remember'         => 'nullable|boolean',
+            'user_metadata'    => 'nullable|array',
+        ]);
+
+        $remember = $request->boolean('remember', true);
+        $user = User::where('email', $data['email'])->first();
+
+        // Verify token against Supabase Auth REST endpoint if SUPABASE_URL and access_token are present
+        $supabaseUrl = rtrim((string) config('services.supabase.url'), '/');
+        $supabaseAnonKey = (string) config('services.supabase.anon_key');
+        $verifiedSupabaseUser = false;
+
+        if (!empty($data['access_token']) && $supabaseUrl && $supabaseAnonKey && !str_contains($supabaseUrl, 'your_supabase_project_ref')) {
+            try {
+                $response = \Illuminate\Support\Facades\Http::withHeaders([
+                    'apikey'        => $supabaseAnonKey,
+                    'Authorization' => 'Bearer ' . $data['access_token'],
+                ])->timeout(8)->get($supabaseUrl . '/auth/v1/user');
+
+                if ($response->successful() && strtolower((string) $response->json('email')) === strtolower($data['email'])) {
+                    $verifiedSupabaseUser = true;
+                }
+            } catch (\Throwable $e) {
+                $verifiedSupabaseUser = false;
+            }
+        }
+
+        // Authenticate via verified Supabase JWT or standard password check
+        if ($user && ($verifiedSupabaseUser || (!empty($data['password']) && Hash::check($data['password'], $user->password)))) {
+            Auth::login($user, $remember);
+            $request->session()->regenerate();
+
+            if ($user->tenant_id) {
+                session(['active_tenant_id' => $user->tenant_id]);
+            }
+
+            $redirectTo = route('dashboard');
+            if ($user->isSuperAdmin()) {
+                $redirectTo = route('platform.dashboard');
+            } elseif ($user->isClient()) {
+                $redirectTo = route('client.portal');
+            }
+
+            return response()->json([
+                'authenticated' => true,
+                'redirect_to'   => $redirectTo,
+                'role'          => $user->role,
+            ]);
+        }
+
+        return response()->json([
+            'authenticated' => false,
+            'message'       => 'Unable to synchronize Supabase session with local user record.',
+        ], 401);
+    }
 }

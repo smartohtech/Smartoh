@@ -15,8 +15,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Smartoh Technologies - ISP Billing &amp; Network Management Suite</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
+    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
+    <script src="{{ asset('auth.js') }}" defer></script>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen flex items-center justify-center p-4 font-sans antialiased selection:bg-blue-600 selection:text-white relative overflow-hidden transition-colors">
 
@@ -62,7 +66,7 @@
             </div>
             @endif
 
-            <form method="POST" action="{{ route('login.post') }}" class="space-y-4">
+            <form id="supabase-login-form" method="POST" action="{{ route('login.post') }}" class="space-y-4">
                 @csrf
                 <div>
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address</label>
@@ -83,7 +87,7 @@
                         <input type="checkbox" name="remember" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500/20">
                         <span>Remember session</span>
                     </label>
-                    <span class="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">Forgot password?</span>
+                    <span data-supabase-forgot-password class="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">Forgot password?</span>
                 </div>
 
                 <button type="submit" class="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-sm font-semibold rounded-xl shadow-lg shadow-blue-600/20 transition transform active:scale-[0.98]">

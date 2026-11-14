@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AdminHrLoanController;
 use App\Http\Controllers\AdminPlatformController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BillingController;
@@ -15,6 +16,8 @@ use App\Http\Controllers\NetworkController;
 use App\Http\Controllers\NocController;
 use App\Http\Controllers\OperationsHubController;
 use App\Http\Controllers\RadiusController;
+use App\Http\Controllers\StaffPortalAuthController;
+use App\Http\Controllers\TechnicianPortalController;
 use App\Http\Controllers\TenantController;
 use App\Http\Controllers\TicketController;
 use App\Http\Controllers\UniversalCpeController;
@@ -30,8 +33,14 @@ use App\Http\Controllers\Platform\PlatformInvoiceController;
 use App\Http\Controllers\Platform\PlatformAuditController;
 use Illuminate\Support\Facades\Route;
 
-// Public Landing & Marketing Pages
-Route::get('/', function () {
+// Public Landing & Marketing Pages (Auto-routes to Standalone Staff Portal if accessed via staff.* subdomain)
+Route::get('/', function (\Illuminate\Http\Request $request) {
+    $host = strtolower($request->getHost());
+    if (str_starts_with($host, 'staff.') || str_contains($host, '.staff.')) {
+        return auth()->check()
+            ? redirect()->route('technician.portal')
+            : redirect()->route('staff.login');
+    }
     return view('landing');
 })->name('landing');
 
@@ -42,11 +51,24 @@ Route::post('/application-status/respond/{application}', [PublicMarketingControl
 
 Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
 Route::post('/login', [AuthController::class, 'login'])->name('login.post');
+Route::post('/auth/supabase/callback', [AuthController::class, 'supabaseCallback'])->name('auth.supabase.callback');
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 Route::post('/switch-tenant', [AuthController::class, 'switchTenant'])->name('switch-tenant');
 
 Route::get('/register', [AuthController::class, 'showRegister'])->name('register');
 Route::post('/register', [AuthController::class, 'register'])->name('register.post');
+
+// Standalone Smartoh Staff Portal Authentication & Activation Routes
+// Supports both /staff/* and subdomain access (e.g. staff.smartoh.com or zurifiber.staff.smartoh.com)
+Route::prefix('staff')->name('staff.')->group(function () {
+    Route::get('/login', [StaffPortalAuthController::class, 'showLogin'])->name('login');
+    Route::post('/login', [StaffPortalAuthController::class, 'login'])->name('login.submit');
+    Route::get('/activate/{token?}', [StaffPortalAuthController::class, 'showActivate'])->name('activate');
+    Route::post('/activate', [StaffPortalAuthController::class, 'activateAccount'])->name('activate.submit');
+    Route::get('/forgot-password', [StaffPortalAuthController::class, 'showForgotPassword'])->name('password.forgot');
+    Route::post('/forgot-password', [StaffPortalAuthController::class, 'handlePasswordReset'])->name('password.reset');
+    Route::post('/logout', [StaffPortalAuthController::class, 'logout'])->name('logout');
+});
 
 // TR-069 CWMP Inform Endpoint (CPEs connect here)
 Route::post('/cwmp/inform', [UniversalCpeController::class, 'handleCwmpInform'])->name('cwmp.inform');
@@ -156,6 +178,48 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/jobs/{job}/complete', [GisController::class, 'completeJob'])->name('jobs.complete');
     });
 
+    // Standalone Smartoh Staff Portal (Employee Self-Service Portal) — Accessible at /staff and /technician-portal
+    Route::get('/staff', [TechnicianPortalController::class, 'index'])->name('staff.portal');
+    Route::prefix('technician-portal')->name('technician.')->group(function () {
+        Route::get('/', [TechnicianPortalController::class, 'index'])->name('portal');
+        Route::post('/attendance/clock', [TechnicianPortalController::class, 'clockAttendance'])->name('attendance.clock');
+        Route::post('/attendance/{attendance}/correction', [TechnicianPortalController::class, 'requestAttendanceCorrection'])->name('attendance.correction');
+        Route::post('/workbench/job/{job}', [TechnicianPortalController::class, 'updateWorkbenchJob'])->name('workbench.job.update');
+        Route::post('/customer-care/ticket', [TechnicianPortalController::class, 'storeCustomerCareTicket'])->name('customer-care.ticket.store');
+        Route::post('/customer-care/ticket/{ticket}', [TechnicianPortalController::class, 'updateCustomerCareTicket'])->name('customer-care.ticket.update');
+        Route::post('/profile', [TechnicianPortalController::class, 'updateProfile'])->name('profile.update');
+        Route::post('/leave', [TechnicianPortalController::class, 'submitLeave'])->name('leave.submit');
+        Route::post('/leave/{leave}/withdraw', [TechnicianPortalController::class, 'withdrawLeave'])->name('leave.withdraw');
+        Route::post('/loan/calculate-preview', [TechnicianPortalController::class, 'calculateLoanPreview'])->name('loan.calculate');
+        Route::post('/loan', [TechnicianPortalController::class, 'submitLoan'])->name('loan.submit');
+        Route::post('/loan/{loan}/withdraw', [TechnicianPortalController::class, 'withdrawLoan'])->name('loan.withdraw');
+        Route::get('/loan/{loan}/statement', [TechnicianPortalController::class, 'downloadLoanStatement'])->name('loan.statement');
+        Route::post('/documents/request', [TechnicianPortalController::class, 'requestDocument'])->name('documents.request');
+        Route::post('/notifications/{notification}/read', [TechnicianPortalController::class, 'markNotificationRead'])->name('notifications.read');
+    });
+
+    // Tenant-Isolated HR & Loan Supporting Document Viewers + Storage Fallback
+    Route::get('/hr-attachments/leave/{leave}', [TechnicianPortalController::class, 'downloadLeaveAttachment'])->name('hr.attachment.leave');
+    Route::get('/hr-attachments/loan/{loan}', [TechnicianPortalController::class, 'downloadLoanAttachment'])->name('hr.attachment.loan');
+    Route::get('/hr-attachments/record/{record}', [TechnicianPortalController::class, 'downloadStaffRecordAttachment'])->name('hr.attachment.record');
+    Route::get('/storage/{path}', [TechnicianPortalController::class, 'serveStorageFile'])->where('path', '.*')->name('storage.fallback');
+
+    // ISP Admin — Unified Employee Provisioning, Leave & Staff Loan Approval & Payroll Center
+    Route::prefix('admin/hr-loans')->name('admin.hr-loans.')->group(function () {
+        Route::get('/', [AdminHrLoanController::class, 'index'])->name('index');
+        Route::post('/employees', [AdminHrLoanController::class, 'storeEmployee'])->name('employees.store');
+        Route::post('/employees/{technician}', [AdminHrLoanController::class, 'updateEmployee'])->name('employees.update');
+        Route::post('/employees/{technician}/access', [AdminHrLoanController::class, 'manageEmployeeAccess'])->name('employees.access');
+        Route::post('/attendance/{attendance}/review', [AdminHrLoanController::class, 'reviewAttendanceCorrection'])->name('attendance.review');
+        Route::post('/leaves/{leave}/review', [AdminHrLoanController::class, 'reviewLeave'])->name('leaves.review');
+        Route::post('/loans/{loan}/review', [AdminHrLoanController::class, 'reviewLoan'])->name('loans.review');
+        Route::post('/loans/{loan}/disburse', [AdminHrLoanController::class, 'disburseLoan'])->name('loans.disburse');
+        Route::post('/loans/{loan}/repayments', [AdminHrLoanController::class, 'recordRepayment'])->name('loans.repayments.store');
+        Route::post('/payroll/run-deductions', [AdminHrLoanController::class, 'runPayrollDeductions'])->name('payroll.run');
+        Route::post('/records', [AdminHrLoanController::class, 'storeStaffRecord'])->name('records.store');
+        Route::post('/policy', [AdminHrLoanController::class, 'updatePolicy'])->name('policy.update');
+    });
+
     // Finance & Multi-Site Accounting
     Route::prefix('finance')->name('finance.')->group(function () {
         Route::get('/', [FinanceController::class, 'index'])->name('index');
@@ -255,6 +319,8 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::get('/isp-approvals', [AdminPlatformController::class, 'ispApprovals'])->name('isp-approvals')->middleware('super_admin');
         Route::post('/isp-approvals/{tenant}/approve', [AdminPlatformController::class, 'approveIsp'])->name('isp.approve')->middleware('super_admin');
         Route::get('/user-approvals', [AdminPlatformController::class, 'userApprovals'])->name('user-approvals');
+        Route::post('/user-approvals/staff', [AdminPlatformController::class, 'storeStaffMember'])->name('user.store-staff');
+        Route::post('/user-approvals/staff/{staff}/role', [AdminPlatformController::class, 'updateStaffRole'])->name('user.update-role');
         Route::post('/user-approvals/{user}/approve', [AdminPlatformController::class, 'approveUser'])->name('user.approve');
         Route::get('/tenant-branding', [AdminPlatformController::class, 'tenantBranding'])->name('tenant-branding');
         Route::get('/system-settings', [AdminPlatformController::class, 'systemSettings'])->name('system-settings');

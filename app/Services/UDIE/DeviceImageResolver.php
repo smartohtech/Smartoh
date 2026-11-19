@@ -9,97 +9,148 @@ use App\Models\TenantDeviceModel;
 class DeviceImageResolver
 {
     /**
-     * Resolve image URL according to strict hierarchy:
-     * 1. Tenant-specific exact-model image
-     * 2. Global exact-model image
-     * 3. Tenant manufacturer image
-     * 4. Global manufacturer image
-     * 5. Tenant device-type image
-     * 6. Global device-type image
-     * 7. Generic network-device icon
+     * Resolve image URL according to strict anti-misrepresentation priority:
+     * 0. Tenant-uploaded device photograph (served via tenant-isolated route)
+     * 1. Exact manufacturer + model + hardware revision match (tenant override -> global)
+     * 2. Exact manufacturer + model match (tenant override -> global)
+     * 3. Manufacturer + same device-category match (NEVER returns an unrelated model's image!)
+     * 4. Generic device-category icon
      */
     public function resolveImage(Device $device, string $size = 'full'): string
+    {
+        return $this->resolveImageMetadata($device, $size)['url'];
+    }
+
+    public function resolveImageMetadata(Device $device, string $size = 'full'): array
     {
         $tenantId = $device->tenant_id;
         $deviceModel = $device->deviceModel;
         $tenantModel = $device->tenantDeviceModel;
-
-        // 1. Tenant-specific exact-model image
-        if ($tenantModel) {
-            $url = ($size === 'thumbnail') ? $tenantModel->custom_thumbnail_url : $tenantModel->custom_image_url;
-            if ($url) return $url;
-        }
-
-        // 2. Global exact-model image
-        if ($deviceModel) {
-            $url = ($size === 'thumbnail') ? $deviceModel->thumbnail_url : $deviceModel->image_url;
-            if ($url) return $url;
-        }
-
-        $manufacturer = strtolower(trim($device->manufacturer ?? ''));
         $deviceType = strtolower(trim($device->device_type ?? 'router'));
+        $manufacturer = strtolower(trim($device->manufacturer ?? ''));
+        $model = strtolower(trim($device->model ?? ''));
+        $hwRev = strtolower(trim($device->hardware_version ?? ''));
 
-        // 3. Tenant manufacturer image
-        $tenantMfg = TenantDeviceModel::where('tenant_id', $tenantId)
-            ->whereHas('globalModel', fn($q) => $q->whereRaw('LOWER(manufacturer) = ?', [$manufacturer]))
-            ->whereNotNull('custom_image_url')
-            ->first();
-        if ($tenantMfg && $tenantMfg->custom_image_url) {
-            return $tenantMfg->custom_image_url;
+        // 0. Tenant-uploaded device photograph (strictly tenant-isolated route)
+        if (!empty($device->custom_image_path)) {
+            $url = route('udie.device.photo', ['device' => $device->id]);
+            return [
+                'url'           => $url,
+                'thumbnail_url' => $url,
+                'match_level'   => 'uploaded_photo',
+                'match_label'   => 'Tenant Uploaded Photo',
+                'is_fallback'   => false,
+            ];
         }
 
-        // 4. Global manufacturer default image
-        $globalMfg = DeviceModel::whereRaw('LOWER(manufacturer) = ?', [$manufacturer])
-            ->whereNotNull('image_url')
-            ->first();
-        if ($globalMfg && $globalMfg->image_url) {
-            return $globalMfg->image_url;
+        // 1. Exact manufacturer + model + hardware revision match (global catalog with matching hardware_revision)
+        if ($manufacturer !== '' && $model !== '' && $model !== 'model not verified' && $hwRev !== '') {
+            $revMatch = DeviceModel::whereRaw('LOWER(manufacturer) = ?', [$manufacturer])
+                ->whereRaw('LOWER(model) = ?', [$model])
+                ->whereRaw('LOWER(hardware_revision) = ?', [$hwRev])
+                ->whereNotNull('image_url')
+                ->first();
+
+            if ($revMatch) {
+                $url = ($size === 'thumbnail') ? ($revMatch->thumbnail_url ?: $revMatch->image_url) : $revMatch->image_url;
+                return [
+                    'url'           => $url,
+                    'thumbnail_url' => $revMatch->thumbnail_url ?: $revMatch->image_url,
+                    'match_level'   => 'exact_hw_rev',
+                    'match_label'   => 'Exact Model & Hardware Revision',
+                    'is_fallback'   => false,
+                ];
+            }
         }
 
-        // 5. Tenant device-type image
-        $tenantType = TenantDeviceModel::where('tenant_id', $tenantId)
-            ->whereHas('globalModel', fn($q) => $q->where('device_type', $deviceType))
-            ->whereNotNull('custom_image_url')
-            ->first();
-        if ($tenantType && $tenantType->custom_image_url) {
-            return $tenantType->custom_image_url;
+        // 2a. Tenant-specific exact-model image override
+        if ($tenantModel) {
+            $url = ($size === 'thumbnail') ? ($tenantModel->custom_thumbnail_url ?: $tenantModel->custom_image_url) : $tenantModel->custom_image_url;
+            if ($url) {
+                return [
+                    'url'           => $url,
+                    'thumbnail_url' => $tenantModel->custom_thumbnail_url ?: $tenantModel->custom_image_url,
+                    'match_level'   => 'exact_model_tenant',
+                    'match_label'   => 'Tenant Catalog Model Image',
+                    'is_fallback'   => false,
+                ];
+            }
         }
 
-        // 6. Global device-type image
-        $globalType = DeviceModel::where('device_type', $deviceType)
-            ->whereNotNull('image_url')
-            ->first();
-        if ($globalType && $globalType->image_url) {
-            return $globalType->image_url;
+        // 2b. Global exact-model image
+        if ($deviceModel) {
+            $url = ($size === 'thumbnail') ? ($deviceModel->thumbnail_url ?: $deviceModel->image_url) : $deviceModel->image_url;
+            if ($url) {
+                return [
+                    'url'           => $url,
+                    'thumbnail_url' => $deviceModel->thumbnail_url ?: $deviceModel->image_url,
+                    'match_level'   => 'exact_model',
+                    'match_label'   => 'Exact Manufacturer & Model Match',
+                    'is_fallback'   => false,
+                ];
+            }
         }
 
-        // 7. Generic Network Device Icon
-        return $this->getGenericIcon($deviceType);
+        // 3. Manufacturer + device-category match ONLY (never show an unrelated model's image if device is unknown!)
+        if ($manufacturer !== '' && $manufacturer !== 'unknown manufacturer' && $deviceType !== 'unknown') {
+            $tenantMfgCat = TenantDeviceModel::where('tenant_id', $tenantId)
+                ->whereHas('globalModel', fn ($q) => $q
+                    ->whereRaw('LOWER(manufacturer) = ?', [$manufacturer])
+                    ->where('device_type', $deviceType)
+                )
+                ->whereNotNull('custom_image_url')
+                ->first();
+
+            if ($tenantMfgCat && $tenantMfgCat->custom_image_url) {
+                return [
+                    'url'           => $tenantMfgCat->custom_image_url,
+                    'thumbnail_url' => $tenantMfgCat->custom_thumbnail_url ?: $tenantMfgCat->custom_image_url,
+                    'match_level'   => 'manufacturer_category',
+                    'match_label'   => 'Manufacturer Category Fallback',
+                    'is_fallback'   => true,
+                ];
+            }
+
+            $globalMfgCat = DeviceModel::whereRaw('LOWER(manufacturer) = ?', [$manufacturer])
+                ->where('device_type', $deviceType)
+                ->whereNotNull('image_url')
+                ->first();
+
+            if ($globalMfgCat && $globalMfgCat->image_url) {
+                return [
+                    'url'           => $globalMfgCat->image_url,
+                    'thumbnail_url' => $globalMfgCat->thumbnail_url ?: $globalMfgCat->image_url,
+                    'match_level'   => 'manufacturer_category',
+                    'match_label'   => 'Manufacturer Category Fallback',
+                    'is_fallback'   => true,
+                ];
+            }
+        }
+
+        // 4. Generic device-category icon (never displays an unrelated model's image!)
+        $generic = $this->getGenericIcon($deviceType);
+
+        return [
+            'url'           => $generic,
+            'thumbnail_url' => $generic,
+            'match_level'   => 'generic_category',
+            'match_label'   => 'Generic Category Icon',
+            'is_fallback'   => true,
+        ];
     }
 
     /**
-     * Get clean SVG data URI / fallback asset for generic device icons
+     * Get clean SVG fallback asset for generic device categories.
      */
     public function getGenericIcon(string $deviceType): string
     {
-        $type = strtolower($deviceType);
-
-        switch ($type) {
-            case 'ont':
-            case 'onu':
-                return '/images/devices/generic_ont.svg';
-            case 'olt':
-                return '/images/devices/generic_olt.svg';
-            case 'switch':
-                return '/images/devices/generic_switch.svg';
-            case 'access_point':
-                return '/images/devices/generic_ap.svg';
-            case 'cpe':
-            case 'wireless_cpe':
-                return '/images/devices/generic_cpe.svg';
-            case 'router':
-            default:
-                return '/images/devices/generic_router.svg';
-        }
+        return match (strtolower($deviceType)) {
+            'ont', 'onu'           => '/images/devices/generic_ont.svg',
+            'olt'                  => '/images/devices/generic_olt.svg',
+            'switch'               => '/images/devices/generic_switch.svg',
+            'access_point', 'ap'   => '/images/devices/generic_ap.svg',
+            'cpe', 'wireless_cpe'  => '/images/devices/generic_cpe.svg',
+            default                => '/images/devices/generic_router.svg',
+        };
     }
 }

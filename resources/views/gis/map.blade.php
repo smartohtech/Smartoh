@@ -659,6 +659,71 @@
     </div>
     @endif
 
+    <!-- Integrated Discovered Device Topology & Identity Registry (Reusing Shared Device Registry — No Duplicates) -->
+    @if(($context['mode'] ?? '') !== 'platform_overview' && isset($discoveredDevices))
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div>
+                <h3 class="text-sm font-extrabold text-slate-900 dark:text-white">Discovered Network Devices &amp; Parent-Child Topology</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Unified view from Smartoh's central Device Registry: core routers, switches, OLTs, bridged ONUs, downstream routers, VLANs, and verified uplink links.</p>
+            </div>
+            <div class="flex items-center gap-2 text-xs font-mono">
+                <span class="px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800 font-bold">
+                    {{ $discoveredDevices->count() }} Registry Devices • {{ ($topologyLinks ?? collect())->count() }} Topology Links
+                </span>
+                <a href="{{ route('udie.index') }}" class="text-blue-600 dark:text-cyan-400 font-sans font-semibold hover:underline">Manage Devices &rarr;</a>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            @forelse($discoveredDevices->take(12) as $dev)
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-start gap-3 text-xs">
+                <div class="w-11 h-11 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1.5 flex items-center justify-center shrink-0">
+                    <img src="{{ $dev->resolved_thumbnail_url }}" alt="{{ $dev->display_name }}" class="w-full h-full object-contain">
+                </div>
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-1">
+                        <a href="{{ route('udie.show', $dev) }}" class="font-bold text-slate-900 dark:text-white hover:text-blue-600 truncate">{{ $dev->display_name }}</a>
+                        <span class="w-2 h-2 rounded-full shrink-0 {{ $dev->status === 'online' ? 'bg-emerald-500' : 'bg-rose-500' }}"></span>
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
+                        {{ $dev->role_category_label }} • {{ $dev->ip_address ?? 'No IP' }}
+                        @if($dev->serial_number) • S/N {{ $dev->serial_number }} @endif
+                        @if($dev->vlan_id) • VLAN {{ $dev->vlan_id }} @endif
+                    </div>
+                    @if($dev->parentDevice)
+                        <div class="text-[10px] text-indigo-600 dark:text-indigo-400 mt-0.5 truncate">
+                            Upstream Parent: {{ $dev->parentDevice->display_name }}
+                        </div>
+                    @endif
+                    @if($dev->networkSegment)
+                        <div class="text-[10px] text-slate-400 truncate">Segment: {{ $dev->networkSegment->name }}</div>
+                    @endif
+                </div>
+            </div>
+            @empty
+            <div class="col-span-full py-6 text-center text-xs text-slate-500">No discovered devices synced into topology yet.</div>
+            @endforelse
+        </div>
+
+        @if(isset($topologyLinks) && $topologyLinks->isNotEmpty())
+        <div class="pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Verified Parent &rarr; Downstream Relationships</div>
+            <div class="flex flex-wrap gap-2 text-[11px] font-mono">
+                @foreach($topologyLinks->take(12) as $link)
+                <span class="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300">
+                    {{ $link->parentDevice?->display_name ?? 'Parent #' . $link->parent_device_id }}
+                    &rarr;
+                    {{ $link->childDevice?->display_name ?? 'Child #' . $link->child_device_id }}
+                    <span class="text-[10px] opacity-75">({{ str_replace('_', ' ', $link->relationship_type) }})</span>
+                </span>
+                @endforeach
+            </div>
+        </div>
+        @endif
+    </div>
+    @endif
+
 </div>
 
 @php

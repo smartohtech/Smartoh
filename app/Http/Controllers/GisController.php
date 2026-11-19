@@ -14,6 +14,7 @@ use App\Models\Technician;
 use App\Models\Tenant;
 use App\Models\Device;
 use App\Services\Gis\KenyaGeospatialService;
+use App\Services\UDIE\DeviceIntelligenceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
@@ -127,6 +128,8 @@ class GisController extends Controller
             $oltDevices = collect();
             $nocEvents = collect();
             $udieDevicesCount = 0;
+            $discoveredDevices = collect();
+            $topologyLinks = collect();
         } else {
             // Ensure demo tenant has complete representative Kenyan asset types without overwriting existing data
             $this->ensureRepresentativeKenyaAssetsForDemoTenant($activeTenantId);
@@ -200,9 +203,12 @@ class GisController extends Controller
                 ->take(25)
                 ->get();
 
-            $udieDevicesCount = Device::withoutGlobalScopes()
-                ->where('tenant_id', $activeTenantId)
-                ->count();
+            $intelligence = app(DeviceIntelligenceService::class);
+            $intelligence->syncTenantHardwareIntoRegistry($activeTenantId);
+            $topoData = $intelligence->getTopologyDataForGis($activeTenantId);
+            $discoveredDevices = $topoData['devices'];
+            $topologyLinks = $topoData['links'];
+            $udieDevicesCount = $discoveredDevices->count();
         }
 
         $gisConfig = [
@@ -242,6 +248,8 @@ class GisController extends Controller
             'oltDevices',
             'nocEvents',
             'udieDevicesCount',
+            'discoveredDevices',
+            'topologyLinks',
             'countiesGeoJson',
             'countiesList',
             'nationalCorridors',

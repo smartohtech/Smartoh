@@ -9,10 +9,16 @@
             <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">Universal CPE, TR-069 ACS &amp; OLT Provisioning</h1>
             <p class="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 mt-1">Hardware-agnostic management engine: CWMP, TR-181 USP, GPON ONTs, and WireGuard remote tunnels.</p>
         </div>
-        <button @click="wgModal = true" class="px-4 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition self-start sm:self-auto">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
-            <span>Provision WireGuard Peer</span>
-        </button>
+        <div class="flex items-center gap-2 self-start sm:self-auto">
+            <a href="{{ route('router-unlock.index') }}" class="px-4 py-2.5 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-cyan-400 text-xs font-bold rounded-xl border border-cyan-500/30 flex items-center space-x-2 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" /></svg>
+                <span>Router Unlock Engine</span>
+            </a>
+            <button @click="wgModal = true" class="px-4 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-cyan-600/20 flex items-center space-x-2 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                <span>Provision WireGuard Peer</span>
+            </button>
+        </div>
     </div>
 
     <!-- Management Path Abstraction Counters -->
@@ -56,8 +62,19 @@
                 </thead>
                 <tbody class="divide-y divide-slate-200 dark:divide-slate-800/60">
                     @forelse($onts as $ont)
+                    @php $intel = $ontIntelligence[$ont->id] ?? null; @endphp
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
-                        <td class="p-4 font-bold text-cyan-600 dark:text-cyan-400">{{ $ont->serial_number }}</td>
+                        <td class="p-4">
+                            <div class="flex items-center gap-2.5">
+                                <img src="{{ $intel['image_url'] ?? '/images/devices/generic_ont.svg' }}" alt="{{ $ont->serial_number }}" class="w-9 h-9 rounded-lg object-contain bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0">
+                                <div>
+                                    <div class="font-bold text-cyan-600 dark:text-cyan-400">{{ $ont->serial_number }}</div>
+                                    <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase {{ ($intel['is_bridged'] ?? false) ? 'bg-indigo-500/15 text-indigo-500 border border-indigo-500/30' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' }}">
+                                        {{ $intel['role_label'] ?? 'ONT / ONU' }}
+                                    </span>
+                                </div>
+                            </div>
+                        </td>
                         <td class="p-4 font-sans font-bold text-slate-900 dark:text-white">{{ $ont->client?->name ?? 'Unassigned' }}</td>
                         <td class="p-4 font-medium text-slate-700 dark:text-slate-200">{{ $ont->olt?->name }} (Port {{ $ont->pon_port }})</td>
                         <td class="p-4 font-bold text-slate-900 dark:text-white">{{ $ont->rx_power_dbm }} dBm</td>
@@ -111,10 +128,16 @@
                 </thead>
                 <tbody class="divide-y divide-slate-200 dark:divide-slate-800/60">
                     @forelse($routers as $r)
+                    @php $rIntel = $routerIntelligence[$r->id] ?? null; @endphp
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
                         <td class="p-4">
-                            <div class="font-bold text-slate-900 dark:text-white">{{ $r->serial_number }}</div>
-                            <div class="text-[10px] font-medium text-slate-600 dark:text-slate-300">{{ $r->manufacturer }} • {{ $r->model }}</div>
+                            <div class="flex items-center gap-2.5">
+                                <img src="{{ $rIntel['image_url'] ?? '/images/devices/generic_router.svg' }}" alt="{{ $r->model }}" class="w-9 h-9 rounded-lg object-contain bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0">
+                                <div>
+                                    <div class="font-bold text-slate-900 dark:text-white">{{ $r->serial_number }}</div>
+                                    <div class="text-[10px] font-medium text-slate-600 dark:text-slate-300">{{ $r->manufacturer }} • {{ $r->model }} • <span class="text-cyan-500">{{ $rIntel['role_label'] ?? 'Managed Router' }}</span></div>
+                                </div>
+                            </div>
                         </td>
                         <td class="p-4 font-sans font-bold text-slate-900 dark:text-white">{{ $r->client?->name ?? 'Unassigned' }}</td>
                         <td class="p-4">

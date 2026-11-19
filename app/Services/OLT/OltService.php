@@ -37,6 +37,34 @@ class OltService
             'status' => ($status === 'critical' ? 'los' : 'online'),
         ]);
 
+        // Feed optical OLT/ONU telemetry into the shared central Device Registry (preserving bridge vs route role)
+        if ($ont->serial_number) {
+            try {
+                app(\App\Services\UDIE\DiscoveryCoordinator::class)->ingestEvidence(new \App\Services\UDIE\Data\DeviceEvidenceData(
+                    tenantId: (int) ($ont->tenant_id ?: 1),
+                    source: 'olt',
+                    timestamp: now()->toIso8601String(),
+                    serialNumber: $ont->serial_number,
+                    manufacturer: $ont->olt?->vendor ?: 'Huawei',
+                    deviceType: 'ont',
+                    customerId: $ont->client_id,
+                    oltId: $ont->olt_id,
+                    ponId: $ont->pon_port,
+                    onuId: (string) ($ont->onu_id ?? $ont->id),
+                    vlanId: $ont->vlan_id ? (int) $ont->vlan_id : null,
+                    confidenceContribution: 88.0,
+                    rawMetadata: [
+                        'ont_device_id' => $ont->id,
+                        'wan_mode'      => $ont->wan_mode ?: 'pppoe',
+                        'rx_power_dbm'  => $rx,
+                        'tx_power_dbm'  => $tx,
+                    ]
+                ));
+            } catch (\Throwable $e) {
+                Log::warning("OLT UDIE sync skipped: {$e->getMessage()}");
+            }
+        }
+
         return [
             'rx_power' => $rx . ' dBm',
             'tx_power' => $tx . ' dBm',

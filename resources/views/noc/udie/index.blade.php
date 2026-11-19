@@ -245,9 +245,14 @@
                                 {{ round($confidence, 1) }}% {{ $device->confidence_category }}
                             </span>
 
-                            <!-- Device Type Tag -->
-                            <span class="px-2 py-0.5 text-[10px] font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 rounded-md">
-                                {{ strtoupper($device->device_type ?? 'DEVICE') }}
+                            <!-- Device Type & Role Tag -->
+                            <span class="px-2 py-0.5 text-[10px] font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-md">
+                                {{ $device->role_category_label }}
+                            </span>
+
+                            <!-- Ownership Badge -->
+                            <span class="px-2 py-0.5 text-[10px] font-mono uppercase rounded-md {{ $device->ownership_type === 'customer_owned' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/30' : 'bg-blue-500/10 text-blue-500 border border-blue-500/30' }}">
+                                {{ $device->ownership_label }}
                             </span>
 
                             <!-- Rule 4 Parent/Child Markers -->
@@ -276,6 +281,13 @@
                             @if($device->serial_number)
                                 <span>SN: {{ $device->serial_number }}</span>
                             @endif
+                            @if($device->hardware_version)
+                                <span>HW: {{ $device->hardware_version }}</span>
+                            @endif
+                            @if($device->firmware_version)
+                                <span>FW: {{ $device->firmware_version }}</span>
+                            @endif
+                            <span>Last Discovered: {{ $device->last_seen?->diffForHumans() ?? 'Pending' }}</span>
                             @if($device->vrf)
                                 <span class="text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded text-[10px] font-sans">VRF: {{ $device->vrf->name }}</span>
                             @endif

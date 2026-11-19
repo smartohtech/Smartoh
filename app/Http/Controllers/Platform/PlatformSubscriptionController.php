@@ -8,6 +8,7 @@ use App\Models\SaasPlan;
 use App\Models\SaasPlanChangeRequest;
 use App\Models\SaasSubscription;
 use App\Models\TrialEvent;
+use App\Services\RouterUnlock\RouterUnlockEntitlementService;
 use App\Services\SaaS\SubscriptionLifecycleService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -48,7 +49,7 @@ class PlatformSubscriptionController extends Controller
         return view('platform.subscriptions.index', compact('subscriptions', 'plans', 'pendingChangeRequests'));
     }
 
-    public function show(SaasSubscription $subscription)
+    public function show(SaasSubscription $subscription, RouterUnlockEntitlementService $routerUnlockEntitlements)
     {
         $subscription->load([
             'tenant.users',
@@ -62,11 +63,21 @@ class PlatformSubscriptionController extends Controller
         ]);
 
         $plans = SaasPlan::where('is_active', true)->get();
+        $routerUnlockSummary = $subscription->tenant
+            ? $routerUnlockEntitlements->getTenantUsageSummary($subscription->tenant)
+            : null;
+        $recentUnlockOps = $subscription->tenant
+            ? \App\Models\RouterUnlockOperation::withoutGlobalScopes()
+                ->where('tenant_id', $subscription->tenant_id)
+                ->latest('id')
+                ->limit(10)
+                ->get()
+            : collect();
 
-        return view('platform.subscriptions.show', compact('subscription', 'plans'));
+        return view('platform.subscriptions.show', compact('subscription', 'plans', 'routerUnlockSummary', 'recentUnlockOps'));
     }
 
-    public function updateStatus(Request $request, SaasSubscription $subscription)
+    public function updateStatus(Request $request, SaasSubscription $subscription, RouterUnlockEntitlementService $routerUnlockEntitlements)
     {
         $validated = $request->validate([
             'status' => 'required|string|in:' . implode(',', [
@@ -90,6 +101,15 @@ class PlatformSubscriptionController extends Controller
         $newStatus = $validated['status'];
 
         $subscription->update(['status' => $newStatus]);
+
+        // Synchronize router unlock cycle state on subscription status change
+        $syncEvent = match ($newStatus) {
+            SaasSubscription::STATUS_CANCELLED => 'cancelled',
+            SaasSubscription::STATUS_SUSPENDED => 'suspended',
+            SaasSubscription::STATUS_ACTIVE_PAID, SaasSubscription::STATUS_TRIAL_ACTIVE => 'reactivated',
+            default => 'status_changed',
+        };
+        $routerUnlockEntitlements->syncCycleOnSubscriptionEvent($subscription->fresh(['tenant', 'plan']), $syncEvent);
 
         AuditLog::create([
             'user_id'   => $request->user()->id,

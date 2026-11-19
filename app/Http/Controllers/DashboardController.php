@@ -13,11 +13,12 @@ use App\Models\Payment;
 use App\Models\SupportTicket;
 use App\Models\Tenant;
 use App\Services\AI\AIOperationsAssistant;
+use App\Services\RouterUnlock\RouterUnlockEntitlementService;
 use Illuminate\Http\Request;
 
 class DashboardController extends Controller
 {
-    public function index(AIOperationsAssistant $aiAssistant)
+    public function index(AIOperationsAssistant $aiAssistant, RouterUnlockEntitlementService $routerUnlockEntitlements)
     {
         $tenantId = app()->bound('current_tenant_id') ? app('current_tenant_id') : null;
 
@@ -124,6 +125,9 @@ class DashboardController extends Controller
         $currentTenant = $tenantId ? Tenant::find($tenantId) : auth()->user()?->tenant;
         $tenantSub = $currentTenant?->activeSubscription;
         $tenantUsage = $currentTenant?->usage ?? new \App\Models\TenantUsage();
+        $routerUnlockSummary = $currentTenant
+            ? $routerUnlockEntitlements->getTenantUsageSummary($currentTenant)
+            : null;
 
         return view('dashboard.index', compact(
             'totalClients',
@@ -155,7 +159,8 @@ class DashboardController extends Controller
             'tenantsList',
             'currentTenant',
             'tenantSub',
-            'tenantUsage'
+            'tenantUsage',
+            'routerUnlockSummary'
         ));
     }
 }

@@ -34,4 +34,15 @@ class SupportTicket extends Model
     {
         return $this->hasMany(TicketReply::class);
     }
+
+    public function getDescriptionAttribute($value): string
+    {
+        if (!empty($value)) {
+            return (string) $value;
+        }
+        if ($this->relationLoaded('replies') && $this->replies->isNotEmpty()) {
+            return $this->replies->pluck('message')->implode("\n");
+        }
+        return (string) ($this->replies()->pluck('message')->implode("\n") ?: '');
+    }
 }

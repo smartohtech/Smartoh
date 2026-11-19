@@ -15,6 +15,7 @@ use App\Models\Tenant;
 use App\Models\TenantUsage;
 use App\Models\TrialEvent;
 use App\Models\User;
+use App\Services\RouterUnlock\RouterUnlockEntitlementService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -59,6 +60,8 @@ class SubscriptionLifecycleService
             'recorded_at'     => Carbon::now(),
             'notes'           => "7-day trial initiated for {$tenant->name} on {$plan->name} (v{$version->version_number}).",
         ]);
+
+        app(RouterUnlockEntitlementService::class)->syncCycleOnSubscriptionEvent($subscription, 'trial_started');
 
         return $subscription;
     }
@@ -432,6 +435,9 @@ class SubscriptionLifecycleService
             // Ensure tenant is active
             $subscription->tenant()->update(['status' => 'active']);
 
+            // Reset / activate fresh router unlock allowance for the new billing cycle (no carry-forward)
+            app(RouterUnlockEntitlementService::class)->syncCycleOnSubscriptionEvent($subscription->fresh(['tenant', 'plan']), 'renewed');
+
             // Audit Log
             AuditLog::create([
                 'user_id'   => $recordedBy?->id,
@@ -454,6 +460,7 @@ class SubscriptionLifecycleService
 
         if ($sub = $tenant->activeSubscription) {
             $sub->update(['status' => SaasSubscription::STATUS_SUSPENDED]);
+            app(RouterUnlockEntitlementService::class)->syncCycleOnSubscriptionEvent($sub->fresh(['tenant', 'plan']), 'suspended');
         }
 
         AuditLog::create([
@@ -478,6 +485,7 @@ class SubscriptionLifecycleService
                 : SaasSubscription::STATUS_TRIAL_ACTIVE;
 
             $sub->update(['status' => $status]);
+            app(RouterUnlockEntitlementService::class)->syncCycleOnSubscriptionEvent($sub->fresh(['tenant', 'plan']), 'reactivated');
         }
 
         AuditLog::create([
@@ -871,6 +879,12 @@ class SubscriptionLifecycleService
                 'details'    => "Applied {$changeRequest->change_type} for {$tenant->name} to {$targetPlan->name} ({$changeRequest->reference_number}). New quotas: {$features['max_subscribers']} subscribers, {$features['max_routers']} routers.",
                 'ip_address' => request()->ip() ?? '127.0.0.1',
             ]);
+
+            // Synchronize router unlock entitlement immediately on tier upgrade/downgrade
+            app(RouterUnlockEntitlementService::class)->syncCycleOnSubscriptionEvent(
+                $subscription->fresh(['tenant', 'plan', 'planVersion']),
+                $changeRequest->isUpgrade() ? 'upgraded' : 'downgraded'
+            );
 
             return $subscription->fresh(['plan', 'planVersion']);
         });

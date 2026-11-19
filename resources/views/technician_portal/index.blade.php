@@ -167,6 +167,7 @@
                     @if(!$todayAttendance || !$todayAttendance->clock_in_at)
                         <form method="POST" action="{{ route('technician.attendance.clock') }}">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <input type="hidden" name="action" value="clock_in">
                             <input type="hidden" name="work_mode" value="{{ $isFieldRole ? 'field' : 'office' }}">
                             <button type="submit" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/25 transition">
@@ -177,6 +178,7 @@
                     @elseif(!$todayAttendance->clock_out_at)
                         <form method="POST" action="{{ route('technician.attendance.clock') }}">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <input type="hidden" name="action" value="clock_out">
                             <button type="submit" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-lg shadow-amber-600/25 transition">
                                 Clock Out (In since {{ \Carbon\Carbon::parse($todayAttendance->clock_in_at)->format('H:i') }})
@@ -369,8 +371,20 @@
                     <!-- Company Announcements & Notifications -->
                     <div class="rounded-2xl border border-slate-800 bg-slate-900/75 p-5 space-y-4">
                         <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-                            <h3 class="text-xs font-bold text-white uppercase tracking-wider">Company Announcements &amp; Alerts</h3>
-                            <button type="button" @click="switchTab('notifications')" class="text-xs text-cyan-400 hover:underline">All Alerts</button>
+                            <h3 class="text-xs font-bold text-white uppercase tracking-wider">Company Announcements &amp; My Alerts</h3>
+                            <div class="flex items-center gap-2">
+                                @if($notifications->where('is_read', false)->count() > 0)
+                                    <form method="POST" action="{{ route('technician.notifications.read-all') }}">
+                                        @csrf
+                                        <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                        <input type="hidden" name="return_tab" value="dashboard">
+                                        <button type="submit" class="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[10px] font-bold text-cyan-300">
+                                            Mark All Read
+                                        </button>
+                                    </form>
+                                @endif
+                                <button type="button" @click="switchTab('notifications')" class="text-xs text-cyan-400 hover:underline">All Alerts</button>
+                            </div>
                         </div>
 
                         <div class="space-y-3 max-h-64 overflow-y-auto pr-1">
@@ -387,16 +401,30 @@
 
                             @foreach($notifications->take(4) as $note)
                                 <div class="p-3 rounded-xl border {{ $note->is_read ? 'bg-slate-900/50 border-slate-800' : 'bg-cyan-950/30 border-cyan-500/30' }}">
-                                    <div class="flex items-center justify-between text-[11px] text-slate-400">
+                                    <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
                                         <span class="font-semibold text-cyan-300">{{ $note->title }}</span>
-                                        <span>{{ $note->created_at->diffForHumans() }}</span>
+                                        <div class="flex items-center gap-1.5 shrink-0">
+                                            <span>{{ $note->created_at->diffForHumans() }}</span>
+                                            @if(!$note->is_read)
+                                                <form method="POST" action="{{ route('technician.notifications.read', $note->id) }}">
+                                                    @csrf
+                                                    <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                                    <input type="hidden" name="return_tab" value="dashboard">
+                                                    <button type="submit" class="px-2 py-0.5 rounded bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 transition">
+                                                        Mark as Read
+                                                    </button>
+                                                </form>
+                                            @else
+                                                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-emerald-400 font-semibold">&#10003; Read</span>
+                                            @endif
+                                        </div>
                                     </div>
                                     <p class="text-xs text-slate-300 mt-1">{{ $note->message }}</p>
                                 </div>
                             @endforeach
 
                             @if($announcements->isEmpty() && $notifications->isEmpty())
-                                <p class="text-xs text-slate-500 py-6 text-center">No recent company announcements or notifications.</p>
+                                <p class="text-xs text-slate-500 py-6 text-center">No recent company announcements or personal notifications for {{ $technician->name }}.</p>
                             @endif
                         </div>
                     </div>
@@ -439,11 +467,65 @@
                             @endforeach
 
                             @if($loans->isEmpty() && $leaves->isEmpty())
-                                <p class="text-xs text-slate-500 py-6 text-center">No recent leave or loan applications.</p>
+                                <p class="text-xs text-slate-500 py-6 text-center">No recent leave or loan applications for {{ $technician->name }}.</p>
                             @endif
                         </div>
                     </div>
                 </div>
+
+                @if($technician->isCustomerCareRole())
+                    <!-- Customer Care Quick Staff Availability Overview on Dashboard -->
+                    <div class="rounded-2xl border border-cyan-500/30 bg-slate-900/85 p-5 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                            <div>
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300">Customer Care Dispatch Overview</span>
+                                <h3 class="text-sm font-bold text-white mt-1">Live Staff Availability — Free Staff vs. Engaged Staff</h3>
+                            </div>
+                            <button type="button" @click="switchTab('jobs')" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/20">
+                                Open Task Assignment Desk &rarr;
+                            </button>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                            <div class="p-3.5 rounded-xl bg-emerald-950/25 border border-emerald-500/30">
+                                <div class="font-bold text-emerald-300 uppercase text-[11px] mb-2">
+                                    &#9679; Free / Available Staff ({{ ($roleWorkbench['free_staff'] ?? collect())->count() }}) — Ready for Task Assignment
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    @forelse(($roleWorkbench['free_staff'] ?? collect()) as $freeSt)
+                                        <button type="button"
+                                                @click="selectStaffForTask({{ $freeSt->id }}, '{{ addslashes($freeSt->name) }}')"
+                                                class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-900/40 border border-emerald-500/40 text-white font-semibold flex items-center gap-1.5 transition">
+                                            <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                            <span>{{ $freeSt->name }}</span>
+                                            <span class="text-[10px] text-slate-400">({{ $freeSt->roleLabel() }})</span>
+                                            <span class="text-[10px] text-cyan-300 font-bold ml-1">+ Assign</span>
+                                        </button>
+                                    @empty
+                                        <span class="text-slate-400">All active staff are currently engaged on tasks.</span>
+                                    @endforelse
+                                </div>
+                            </div>
+
+                            <div class="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/30">
+                                <div class="font-bold text-amber-300 uppercase text-[11px] mb-2">
+                                    &#9679; Engaged / On-Task Staff ({{ ($roleWorkbench['engaged_staff'] ?? collect())->count() }}) — Currently Handling Tasks
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    @forelse(($roleWorkbench['engaged_staff'] ?? collect()) as $engSt)
+                                        <div class="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/40 text-white flex items-center gap-1.5">
+                                            <span class="h-2 w-2 rounded-full bg-amber-400"></span>
+                                            <span class="font-semibold">{{ $engSt->name }}</span>
+                                            <span class="text-[10px] text-amber-300 font-bold">({{ $engSt->active_tasks_count }} active)</span>
+                                        </div>
+                                    @empty
+                                        <span class="text-slate-400">No staff currently engaged on active tasks.</span>
+                                    @endforelse
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                @endif
             </div>
 
             <!-- ========================================================================= -->
@@ -477,6 +559,7 @@
 
                                     <form method="POST" action="{{ route('technician.workbench.job.update', $job->id) }}" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-800/80">
                                         @csrf
+                                        <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                                         <div>
                                             <label class="block text-slate-400 mb-1">Job Progress Status</label>
                                             <select name="status" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white">
@@ -527,6 +610,90 @@
                                 <p class="text-xs text-slate-500 py-8 text-center">No installation or maintenance jobs currently assigned to your workbench.</p>
                             @endforelse
                         </div>
+
+                        <!-- Integrated Assigned Network Devices & Field Intelligence (Shared Device Registry) -->
+                        @if(isset($assignedDevices))
+                        <div class="pt-6 border-t border-slate-800 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h3 class="text-sm font-bold text-white">Assigned Network Devices &amp; Verified Field Capabilities</h3>
+                                    <p class="text-xs text-slate-400">Tenant-isolated devices from Smartoh's central registry: inspect model/firmware, run discovery, report misidentifications, or upload field photos.</p>
+                                </div>
+                                <a href="{{ route('router-unlock.index') }}" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition">
+                                    Open Router Recovery Workbench &rarr;
+                                </a>
+                            </div>
+
+                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                @forelse($assignedDevices as $dev)
+                                @php
+                                    $recCompat = $dev->getAttribute('recovery_compat') ?? [];
+                                    $hsCompat = $dev->getAttribute('hotspot_compat') ?? [];
+                                @endphp
+                                <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
+                                    <div class="flex items-start gap-3">
+                                        <div class="w-14 h-14 rounded-xl bg-slate-900 border border-slate-700 p-1.5 flex items-center justify-center shrink-0">
+                                            <img src="{{ $dev->resolved_thumbnail_url }}" alt="{{ $dev->display_name }}" class="w-full h-full object-contain">
+                                        </div>
+                                        <div class="flex-1 min-w-0">
+                                            <div class="flex items-center flex-wrap gap-1.5">
+                                                <strong class="text-white text-sm truncate">{{ $dev->display_name }}</strong>
+                                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-500/15 text-blue-300">{{ $dev->role_category_label }}</span>
+                                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono {{ ($recCompat['compatible'] ?? false) ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300' }}">
+                                                    {{ ($recCompat['compatible'] ?? false) ? 'Recovery Supported' : ($recCompat['code'] ?? 'Check Caps') }}
+                                                </span>
+                                            </div>
+                                            <div class="text-[11px] font-mono text-slate-400 mt-1">
+                                                IP: {{ $dev->ip_address ?? 'N/A' }} • MAC: {{ $dev->mac_address ?? 'N/A' }} • SN: {{ $dev->serial_number ?? 'N/A' }}
+                                            </div>
+                                            <div class="text-[10px] font-mono text-slate-500">
+                                                HW: {{ $dev->hardware_version ?: 'Unreported' }} • FW: {{ $dev->firmware_version ?: 'Unreported' }} • Confidence: {{ round((float) $dev->confidence_score, 1) }}%
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- Permitted Technician Device Actions -->
+                                    <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+                                        <form method="POST" action="{{ route('technician.devices.reidentify', $dev) }}">
+                                            @csrf
+                                            <button type="submit" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold text-[11px]">Run Discovery</button>
+                                        </form>
+                                        <form method="POST" action="{{ route('technician.devices.upload-photo', $dev) }}" enctype="multipart/form-data" class="flex items-center gap-1.5">
+                                            @csrf
+                                            <input type="file" name="device_photo" accept="image/*" required class="w-36 text-[10px] text-slate-400">
+                                            <button type="submit" class="px-2 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600 text-indigo-200 font-semibold text-[11px]">Upload Photo</button>
+                                        </form>
+                                    </div>
+
+                                    <!-- Report Incorrect Identification Inline Form -->
+                                    <form method="POST" action="{{ route('technician.devices.report-mismatch', $dev) }}" class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800/70">
+                                        @csrf
+                                        <input type="text" name="suggested_model" required placeholder="Actual Model (e.g. ZTE F670L)" class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white text-[11px]">
+                                        <input type="text" name="notes" required minlength="5" placeholder="Field observation notes..." class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-white text-[11px]">
+                                        <button type="submit" class="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 font-semibold text-[11px]">Report Wrong ID</button>
+                                    </form>
+                                </div>
+                                @empty
+                                <div class="col-span-full text-center text-xs text-slate-500 py-4">No tenant network devices synced yet.</div>
+                                @endforelse
+                            </div>
+
+                            @if(isset($deviceOperationHistory) && $deviceOperationHistory->isNotEmpty())
+                            <div class="pt-3 border-t border-slate-800 space-y-2">
+                                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Recent Device Operation History</div>
+                                <div class="space-y-1.5 text-[11px] font-mono">
+                                    @foreach($deviceOperationHistory->take(5) as $op)
+                                    <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+                                        <span class="text-cyan-400 font-bold">{{ $op->operation_id }}</span>
+                                        <span class="text-slate-300 truncate">{{ $op->operation_label }} ({{ $op->router_serial_number ?? $op->mac_address }})</span>
+                                        <span class="px-2 py-0.5 rounded text-[10px] uppercase {{ $op->status === 'succeeded' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300' }}">{{ $op->status }}</span>
+                                    </div>
+                                    @endforeach
+                                </div>
+                            </div>
+                            @endif
+                        </div>
+                        @endif
                     </div>
                 @else
                     <!-- Non-Technician Role Workbench (Customer Care, Billing, Sales, Storekeeper, HR, etc.) -->
@@ -539,7 +706,7 @@
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                             @foreach($roleWorkbench['metrics'] as $metric)
                                 <div class="p-4 rounded-xl bg-slate-950 border border-slate-800">
                                     <div class="text-xs text-slate-400">{{ $metric['label'] }}</div>
@@ -549,61 +716,239 @@
                         </div>
 
                         @if($technician->isCustomerCareRole())
-                            <!-- Customer Care & Subscriber Support Desk Portal Workbench -->
-                            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2 border-t border-slate-800">
-                                <!-- Left 4 Cols: Log New Subscriber Support Ticket -->
-                                <div class="lg:col-span-4 rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-3 text-xs">
-                                    <div class="font-bold text-cyan-300 uppercase tracking-wider text-[11px]">Log Subscriber Support Ticket</div>
-                                    <form method="POST" action="{{ route('technician.customer-care.ticket.store') }}" class="space-y-3">
-                                        @csrf
+                            <!-- ================================================================================= -->
+                            <!-- CUSTOMER CARE LIVE STAFF AVAILABILITY BOARD (FREE STAFF VS. ENGAGED STAFF)        -->
+                            <!-- ================================================================================= -->
+                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-slate-800">
+                                <!-- Column 1: FREE / AVAILABLE STAFF (Ready for Immediate Task Assignment) -->
+                                <div class="rounded-xl bg-emerald-950/20 border border-emerald-500/35 p-4 space-y-3">
+                                    <div class="flex items-center justify-between border-b border-emerald-500/20 pb-2.5">
+                                        <div class="flex items-center gap-2">
+                                            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                                                Free / Available Staff ({{ ($roleWorkbench['free_staff'] ?? collect())->count() }})
+                                            </h3>
+                                        </div>
+                                        <span class="text-[11px] text-emerald-200/80">Ready for Immediate Task Assignment</span>
+                                    </div>
+
+                                    <div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                                        @forelse(($roleWorkbench['free_staff'] ?? collect()) as $freeStaff)
+                                            <div class="p-3 rounded-xl bg-slate-950/90 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2">
+                                                <div>
+                                                    <div class="flex items-center gap-2">
+                                                        <span class="text-xs font-bold text-white">{{ $freeStaff->name }}</span>
+                                                        <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300">{{ $freeStaff->staff_number }}</span>
+                                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 uppercase">FREE</span>
+                                                    </div>
+                                                    <div class="text-[11px] text-slate-400 mt-0.5">
+                                                        {{ $freeStaff->roleLabel() }} &bull; Zone: <strong class="text-slate-200">{{ $freeStaff->assigned_zone ?: 'All Zones' }}</strong> &bull; {{ $freeStaff->phone }}
+                                                    </div>
+                                                </div>
+
+                                                <div class="flex items-center gap-1.5">
+                                                    <button type="button"
+                                                            @click="selectStaffForTask({{ $freeStaff->id }}, '{{ addslashes($freeStaff->name) }}')"
+                                                            class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow transition">
+                                                        + Assign Task
+                                                    </button>
+                                                    <form method="POST" action="{{ route('technician.customer-care.staff.availability', $freeStaff->id) }}">
+                                                        @csrf
+                                                        <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                                        <input type="hidden" name="is_available" value="0">
+                                                        <button type="submit" title="Mark as Engaged" class="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold">
+                                                            Set Busy
+                                                        </button>
+                                                    </form>
+                                                </div>
+                                            </div>
+                                        @empty
+                                            <div class="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">
+                                                No staff members are currently idle/free. Check Engaged Staff on the right.
+                                            </div>
+                                        @endforelse
+                                    </div>
+                                </div>
+
+                                <!-- Column 2: ENGAGED / ON-TASK STAFF (Currently Handling Field Jobs or Support Tickets) -->
+                                <div class="rounded-xl bg-amber-950/20 border border-amber-500/35 p-4 space-y-3">
+                                    <div class="flex items-center justify-between border-b border-amber-500/20 pb-2.5">
+                                        <div class="flex items-center gap-2">
+                                            <span class="h-2.5 w-2.5 rounded-full bg-amber-400"></span>
+                                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                                                Engaged / On-Task Staff ({{ ($roleWorkbench['engaged_staff'] ?? collect())->count() }})
+                                            </h3>
+                                        </div>
+                                        <span class="text-[11px] text-amber-200/80">Currently Assigned Active Tasks</span>
+                                    </div>
+
+                                    <div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                                        @forelse(($roleWorkbench['engaged_staff'] ?? collect()) as $engStaff)
+                                            <div class="p-3 rounded-xl bg-slate-950/90 border border-amber-500/30 space-y-2">
+                                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                                    <div>
+                                                        <div class="flex items-center gap-2">
+                                                            <span class="text-xs font-bold text-white">{{ $engStaff->name }}</span>
+                                                            <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300">{{ $engStaff->staff_number }}</span>
+                                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 uppercase">
+                                                                ENGAGED ({{ $engStaff->active_tasks_count }} Task{{ $engStaff->active_tasks_count === 1 ? '' : 's' }})
+                                                            </span>
+                                                        </div>
+                                                        <div class="text-[11px] text-slate-400 mt-0.5">
+                                                            {{ $engStaff->roleLabel() }} &bull; Zone: <strong class="text-slate-200">{{ $engStaff->assigned_zone ?: 'All Zones' }}</strong> &bull; {{ $engStaff->phone }}
+                                                        </div>
+                                                    </div>
+
+                                                    <div class="flex items-center gap-1.5">
+                                                        <button type="button"
+                                                                @click="selectStaffForTask({{ $engStaff->id }}, '{{ addslashes($engStaff->name) }}')"
+                                                                class="px-2.5 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/40 text-cyan-200 text-[11px] font-bold">
+                                                            + Assign Task
+                                                        </button>
+                                                        <form method="POST" action="{{ route('technician.customer-care.staff.availability', $engStaff->id) }}">
+                                                            @csrf
+                                                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                                            <input type="hidden" name="is_available" value="1">
+                                                            <button type="submit" title="Release / Mark Free" class="px-2 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold">
+                                                                Mark Free
+                                                            </button>
+                                                        </form>
+                                                    </div>
+                                                </div>
+
+                                                @if(($engStaff->active_jobs_list ?? collect())->isNotEmpty() || ($engStaff->active_tickets_list ?? collect())->isNotEmpty())
+                                                    <div class="pt-1.5 border-t border-slate-800/80 space-y-1 text-[11px]">
+                                                        @foreach(($engStaff->active_jobs_list ?? collect()) as $aJob)
+                                                            <div class="flex items-center justify-between text-slate-300 bg-slate-900/80 px-2.5 py-1 rounded">
+                                                                <span><strong class="text-cyan-300 font-mono">{{ $aJob->job_number }}</strong> &bull; {{ $aJob->client?->name ?? 'Field Job' }}</span>
+                                                                <span class="uppercase text-[10px] font-bold text-amber-300">{{ str_replace('_', ' ', $aJob->status) }}</span>
+                                                            </div>
+                                                        @endforeach
+                                                        @foreach(($engStaff->active_tickets_list ?? collect()) as $aTkt)
+                                                            <div class="flex items-center justify-between text-slate-300 bg-slate-900/80 px-2.5 py-1 rounded">
+                                                                <span><strong class="text-indigo-300 font-mono">{{ $aTkt->ticket_number }}</strong> &bull; {{ \Illuminate\Support\Str::limit($aTkt->subject, 38) }}</span>
+                                                                <span class="uppercase text-[10px] font-bold text-cyan-300">{{ str_replace('_', ' ', $aTkt->status) }}</span>
+                                                            </div>
+                                                        @endforeach
+                                                    </div>
+                                                @endif
+                                            </div>
+                                        @empty
+                                            <div class="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">
+                                                No staff members are currently engaged on active tasks. All active staff are free!
+                                            </div>
+                                        @endforelse
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- ================================================================================= -->
+                            <!-- EASY TASK ASSIGNMENT & SUBSCRIBER SUPPORT TICKETS DESK                            -->
+                            <!-- ================================================================================= -->
+                            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2 border-t border-slate-800" id="customer-care-task-desk">
+                                <!-- Left 5 Cols: Assign Task to Staff / Log Subscriber Ticket -->
+                                <div class="lg:col-span-5 rounded-xl bg-slate-950 border border-cyan-500/30 p-5 space-y-3.5 text-xs">
+                                    <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
                                         <div>
-                                            <label class="block text-slate-400 mb-1">Subscriber / Client</label>
-                                            <select name="client_id" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white">
-                                                <option value="">Walk-in / General Subscriber Inquiry</option>
-                                                @foreach(($roleWorkbench['clients'] ?? []) as $cl)
-                                                    <option value="{{ $cl->id }}">{{ $cl->name }} ({{ $cl->phone ?? $cl->account_number }})</option>
-                                                @endforeach
+                                            <div class="font-bold text-cyan-300 uppercase tracking-wider text-[11px]">Easy Staff Task Assignment &amp; Ticket Dispatch</div>
+                                            <p class="text-[11px] text-slate-400 mt-0.5">Select a Free or Engaged staff member and dispatch a Field Job or Support Ticket.</p>
+                                        </div>
+                                        <span x-show="selectedTaskStaffName" x-cloak class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300" x-text="'Assigning: ' + selectedTaskStaffName"></span>
+                                    </div>
+
+                                    <form method="POST" action="{{ route('technician.customer-care.task.assign') }}" class="space-y-3">
+                                        @csrf
+                                        <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+
+                                        <div>
+                                            <label class="block text-slate-300 font-semibold mb-1">Assign To Staff Member (Free Staff Listed First) *</label>
+                                            <select name="assigned_technician_id" x-model="selectedTaskStaffId" required class="w-full rounded-lg bg-slate-900 border border-cyan-500/40 px-3 py-2 text-white font-semibold">
+                                                @if(($roleWorkbench['free_staff'] ?? collect())->isNotEmpty())
+                                                    <optgroup label="✓ FREE / AVAILABLE STAFF (Recommended)">
+                                                        @foreach(($roleWorkbench['free_staff'] ?? collect()) as $stOpt)
+                                                            <option value="{{ $stOpt->id }}">
+                                                                [FREE] {{ $stOpt->name }} ({{ $stOpt->staff_number }} — {{ $stOpt->roleLabel() }})
+                                                            </option>
+                                                        @endforeach
+                                                    </optgroup>
+                                                @endif
+                                                @if(($roleWorkbench['engaged_staff'] ?? collect())->isNotEmpty())
+                                                    <optgroup label="● ENGAGED / ON-TASK STAFF">
+                                                        @foreach(($roleWorkbench['engaged_staff'] ?? collect()) as $stOpt)
+                                                            <option value="{{ $stOpt->id }}">
+                                                                [ENGAGED - {{ $stOpt->active_tasks_count }} task(s)] {{ $stOpt->name }} ({{ $stOpt->staff_number }} — {{ $stOpt->roleLabel() }})
+                                                            </option>
+                                                        @endforeach
+                                                    </optgroup>
+                                                @endif
                                             </select>
                                         </div>
-                                        <div>
-                                            <label class="block text-slate-400 mb-1">Issue Subject *</label>
-                                            <input type="text" name="subject" required placeholder="e.g. Red LOS light on ONT / Slow Wi-Fi" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white">
+
+                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                            <div>
+                                                <label class="block text-slate-400 mb-1">Task / Dispatch Type *</label>
+                                                <select name="task_type" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-white">
+                                                    <option value="both">Field Job + Support Ticket</option>
+                                                    <option value="field_job">Field Installation / Repair Job</option>
+                                                    <option value="support_ticket">Support Ticket Only</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label class="block text-slate-400 mb-1">Subscriber / Client</label>
+                                                <select name="client_id" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-white">
+                                                    <option value="">Walk-in / General Subscriber</option>
+                                                    @foreach(($roleWorkbench['clients'] ?? []) as $cl)
+                                                        <option value="{{ $cl->id }}">{{ $cl->name }} ({{ $cl->phone ?? $cl->account_number }})</option>
+                                                    @endforeach
+                                                </select>
+                                            </div>
                                         </div>
-                                        <div class="grid grid-cols-2 gap-2">
+
+                                        <div>
+                                            <label class="block text-slate-400 mb-1">Task / Issue Subject *</label>
+                                            <input type="text" name="subject" id="task-subject-input" required placeholder="e.g. Fiber drop splice & ONT LOS check at client premises" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white">
+                                        </div>
+
+                                        <div class="grid grid-cols-2 gap-2.5">
                                             <div>
                                                 <label class="block text-slate-400 mb-1">Category</label>
                                                 <select name="category" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-white">
                                                     <option value="Connectivity / LOS">Connectivity / LOS</option>
-                                                    <option value="Billing / M-Pesa">Billing / M-Pesa</option>
-                                                    <option value="Speed / Bandwidth">Speed / Bandwidth</option>
-                                                    <option value="Wi-Fi / Router Config">Wi-Fi / Router</option>
                                                     <option value="New Installation">New Installation</option>
+                                                    <option value="Wi-Fi / Router Config">Wi-Fi / Router</option>
+                                                    <option value="Speed / Bandwidth">Speed / Bandwidth</option>
+                                                    <option value="Billing / M-Pesa">Billing / M-Pesa</option>
                                                 </select>
                                             </div>
                                             <div>
                                                 <label class="block text-slate-400 mb-1">Priority</label>
                                                 <select name="priority" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-white">
-                                                    <option value="medium">Medium</option>
                                                     <option value="high">High</option>
-                                                    <option value="critical">Critical</option>
+                                                    <option value="urgent">Urgent / Critical</option>
+                                                    <option value="medium">Medium</option>
                                                     <option value="low">Low</option>
                                                 </select>
                                             </div>
                                         </div>
+
                                         <div>
-                                            <label class="block text-slate-400 mb-1">Customer Issue Details *</label>
-                                            <textarea name="description" rows="3" required placeholder="Describe subscriber issue and troubleshooting steps..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white"></textarea>
+                                            <label class="block text-slate-400 mb-1">Task Instructions &amp; Issue Details *</label>
+                                            <textarea name="description" rows="3" required placeholder="Provide location details, subscriber phone, and task instructions for the assigned staff member..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-white"></textarea>
                                         </div>
-                                        <button type="submit" class="w-full py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold">
-                                            Create Support Ticket
+
+                                        <button type="submit" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold shadow-lg shadow-cyan-600/25 transition">
+                                            Assign Task &amp; Notify Selected Staff
                                         </button>
                                     </form>
                                 </div>
 
-                                <!-- Right 8 Cols: Active Subscriber Support Queue & Resolution -->
-                                <div class="lg:col-span-8 space-y-3">
-                                    <div class="font-bold text-white text-sm">Subscriber Support Tickets Queue &amp; Resolution Desk</div>
-                                    <div class="space-y-3">
+                                <!-- Right 7 Cols: Active Subscriber Support Queue & Staff Reassignment -->
+                                <div class="lg:col-span-7 space-y-3">
+                                    <div class="flex items-center justify-between">
+                                        <div class="font-bold text-white text-sm">Subscriber Support Tickets Queue &amp; Staff Assignment Desk</div>
+                                        <span class="text-[11px] text-slate-400">{{ ($roleWorkbench['items'] ?? collect())->count() }} Ticket(s)</span>
+                                    </div>
+                                    <div class="space-y-3 max-h-[540px] overflow-y-auto pr-1">
                                         @forelse(($roleWorkbench['items'] ?? []) as $tkt)
                                             <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
                                                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -612,29 +957,51 @@
                                                         <span class="ml-2 font-bold text-white">{{ $tkt->subject }}</span>
                                                         <span class="ml-2 text-slate-400">&bull; {{ $tkt->client?->name ?? 'General Subscriber' }}</span>
                                                     </div>
-                                                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase
-                                                        {{ in_array($tkt->status, ['resolved', 'closed']) ? 'bg-emerald-500/20 text-emerald-300' : ($tkt->status === 'in_progress' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-amber-500/20 text-amber-300') }}">
-                                                        {{ str_replace('_', ' ', $tkt->status) }}
-                                                    </span>
+                                                    <div class="flex items-center gap-2">
+                                                        <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-900 border border-slate-700 text-cyan-300">
+                                                            Assigned: {{ $tkt->assignedUser?->name ?? 'Unassigned' }}
+                                                        </span>
+                                                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase
+                                                            {{ in_array($tkt->status, ['resolved', 'closed']) ? 'bg-emerald-500/20 text-emerald-300' : ($tkt->status === 'in_progress' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-amber-500/20 text-amber-300') }}">
+                                                            {{ str_replace('_', ' ', $tkt->status) }}
+                                                        </span>
+                                                    </div>
                                                 </div>
                                                 <p class="text-slate-300 whitespace-pre-line text-[11px]">{{ $tkt->description }}</p>
-                                                <form method="POST" action="{{ route('technician.customer-care.ticket.update', $tkt->id) }}" class="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                                <form method="POST" action="{{ route('technician.customer-care.ticket.update', $tkt->id) }}" class="pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-12 gap-2">
                                                     @csrf
-                                                    <select name="status" class="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-white">
-                                                        <option value="open" {{ $tkt->status === 'open' ? 'selected' : '' }}>Open</option>
-                                                        <option value="in_progress" {{ $tkt->status === 'in_progress' ? 'selected' : '' }}>In Progress</option>
-                                                        <option value="resolved" {{ $tkt->status === 'resolved' ? 'selected' : '' }}>Resolved</option>
-                                                        <option value="closed" {{ $tkt->status === 'closed' ? 'selected' : '' }}>Closed</option>
-                                                    </select>
-                                                    <input type="text" name="resolution_notes" placeholder="Add customer care resolution note..." class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white">
-                                                    <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">
-                                                        Update Ticket
-                                                    </button>
+                                                    <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                                    <div class="sm:col-span-3">
+                                                        <select name="status" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-white">
+                                                            <option value="open" {{ $tkt->status === 'open' ? 'selected' : '' }}>Open</option>
+                                                            <option value="in_progress" {{ $tkt->status === 'in_progress' ? 'selected' : '' }}>In Progress</option>
+                                                            <option value="resolved" {{ $tkt->status === 'resolved' ? 'selected' : '' }}>Resolved</option>
+                                                            <option value="closed" {{ $tkt->status === 'closed' ? 'selected' : '' }}>Closed</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="sm:col-span-4">
+                                                        <select name="assigned_technician_id" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-cyan-300">
+                                                            <option value="">— Keep Current Staff —</option>
+                                                            @foreach(($roleWorkbench['all_staff'] ?? collect()) as $stItem)
+                                                                <option value="{{ $stItem->id }}">
+                                                                    [{{ strtoupper($stItem->availability_state ?? 'free') }}] {{ $stItem->name }}
+                                                                </option>
+                                                            @endforeach
+                                                        </select>
+                                                    </div>
+                                                    <div class="sm:col-span-3">
+                                                        <input type="text" name="resolution_notes" placeholder="Resolution / dispatch note..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-white">
+                                                    </div>
+                                                    <div class="sm:col-span-2">
+                                                        <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">
+                                                            Update
+                                                        </button>
+                                                    </div>
                                                 </form>
                                             </div>
                                         @empty
                                             <div class="p-8 rounded-xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-500">
-                                                No subscriber support tickets in queue. Use the form on the left to log a ticket.
+                                                No subscriber support tickets in queue. Use the Task Assignment Desk on the left to assign a task or log a ticket.
                                             </div>
                                         @endforelse
                                     </div>
@@ -658,6 +1025,7 @@
 
                         <form method="POST" action="{{ route('technician.attendance.clock') }}" class="flex flex-wrap items-center gap-2">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <select name="work_mode" class="rounded-xl bg-slate-950 border border-slate-700 text-xs text-white px-3 py-2">
                                 <option value="field">Field Dispatch</option>
                                 <option value="office">Office / NOC</option>
@@ -708,6 +1076,7 @@
                                         <td class="py-3 px-3 text-right">
                                             <form method="POST" action="{{ route('technician.attendance.correction', $att->id) }}" class="inline-flex items-center gap-1.5">
                                                 @csrf
+                                                <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                                                 <input type="time" name="requested_clock_in" value="{{ $att->clock_in_at ? $att->clock_in_at->format('H:i') : '08:00' }}" required class="rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-[11px] text-white">
                                                 <input type="time" name="requested_clock_out" value="{{ $att->clock_out_at ? $att->clock_out_at->format('H:i') : '17:00' }}" required class="rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-[11px] text-white">
                                                 <input type="text" name="correction_reason" placeholder="Reason..." required class="w-28 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-[11px] text-white">
@@ -772,6 +1141,7 @@
                         <h2 class="text-base font-bold text-white border-b border-slate-800 pb-3">Update Permitted Personal Contact, Bank &amp; Security Settings</h2>
                         <form method="POST" action="{{ route('technician.profile.update') }}" class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <div>
                                 <label class="block text-slate-400 mb-1 font-medium">Phone Number *</label>
                                 <input type="text" name="phone" value="{{ old('phone', $technician->phone) }}" required class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-white">
@@ -890,6 +1260,7 @@
                                             @if($lv->status === 'pending')
                                                 <form method="POST" action="{{ route('technician.leave.withdraw', $lv->id) }}" onsubmit="return confirm('Withdraw this pending leave request?')">
                                                     @csrf
+                                                    <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                                                     <button type="submit" class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[11px] font-semibold">
                                                         Withdraw
                                                     </button>
@@ -901,7 +1272,7 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="8" class="py-8 text-center text-slate-500">No leave applications submitted yet.</td>
+                                        <td colspan="8" class="py-8 text-center text-slate-500">No leave applications submitted yet for {{ $technician->name }}.</td>
                                     </tr>
                                 @endforelse
                             </tbody>
@@ -915,11 +1286,12 @@
             <!-- ========================================================================= -->
             <div x-show="tab === 'apply_leave'" x-cloak class="space-y-6">
                 <div class="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 max-w-3xl">
-                    <h2 class="text-lg font-bold text-white border-b border-slate-800 pb-3">Submit New Leave Application</h2>
+                    <h2 class="text-lg font-bold text-white border-b border-slate-800 pb-3">Submit New Leave Application ({{ $technician->name }})</h2>
                     <p class="text-xs text-slate-400 mt-1">Select your leave category, start date, and return date. Working days are calculated automatically.</p>
 
                     <form method="POST" action="{{ route('technician.leave.submit') }}" enctype="multipart/form-data" class="mt-5 space-y-4 text-xs">
                         @csrf
+                        <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div>
                                 <label class="block text-slate-300 font-semibold mb-1">Leave Category *</label>
@@ -994,6 +1366,7 @@
 
                         <form method="POST" action="{{ route('technician.loan.submit') }}" enctype="multipart/form-data" class="space-y-3.5 text-xs">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label class="block text-slate-300 font-semibold mb-1">Loan / Advance Category *</label>
@@ -1172,6 +1545,7 @@
                                             @if(in_array($ln->status, ['pending_review', 'pending_approval']))
                                                 <form method="POST" action="{{ route('technician.loan.withdraw', $ln->id) }}" onsubmit="return confirm('Withdraw this pending loan request?')">
                                                     @csrf
+                                                    <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                                                     <button type="submit" class="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-semibold text-[11px]">
                                                         Withdraw
                                                     </button>
@@ -1354,31 +1728,65 @@
             <!-- ========================================================================= -->
             <div x-show="tab === 'notifications'" x-cloak class="space-y-6">
                 <div class="rounded-2xl border border-slate-800 bg-slate-900/80 p-6">
-                    <h2 class="text-lg font-bold text-white border-b border-slate-800 pb-3">Employee Notification Center</h2>
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h2 class="text-lg font-bold text-white">Employee Notification Center ({{ $technician->name }})</h2>
+                                @if($notifications->where('is_read', false)->count() > 0)
+                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/25 text-cyan-200">
+                                        {{ $notifications->where('is_read', false)->count() }} Unread
+                                    </span>
+                                @endif
+                            </div>
+                            <p class="text-xs text-slate-400 mt-0.5">Personal notifications for your leave requests, staff loans, attendance updates, and assigned tasks.</p>
+                        </div>
+
+                        @if($notifications->where('is_read', false)->count() > 0)
+                            <form method="POST" action="{{ route('technician.notifications.read-all') }}">
+                                @csrf
+                                <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                <input type="hidden" name="return_tab" value="notifications">
+                                <button type="submit" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-600/20 transition">
+                                    &#10003; Mark All as Read
+                                </button>
+                            </form>
+                        @endif
+                    </div>
+
                     <div class="mt-4 space-y-3">
                         @forelse($notifications as $n)
                             <div class="p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 {{ $n->is_read ? 'bg-slate-950/60 border-slate-800' : 'bg-cyan-950/30 border-cyan-500/40' }}">
                                 <div>
-                                    <div class="flex items-center gap-2">
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <span class="text-xs font-bold text-white">{{ $n->title }}</span>
                                         @if(!$n->is_read)
-                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/30 text-cyan-200">NEW</span>
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/30 text-cyan-200">UNREAD</span>
+                                        @else
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300">&#10003; READ</span>
                                         @endif
                                         <span class="text-[11px] text-slate-400">{{ $n->created_at->diffForHumans() }}</span>
                                     </div>
                                     <p class="text-xs text-slate-300 mt-1">{{ $n->message }}</p>
                                 </div>
-                                @if(!$n->is_read)
-                                    <form method="POST" action="{{ route('technician.notifications.read', $n->id) }}">
-                                        @csrf
-                                        <button type="submit" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-cyan-300 font-semibold whitespace-nowrap">
-                                            Mark Read
-                                        </button>
-                                    </form>
-                                @endif
+                                <div class="flex items-center gap-2 shrink-0">
+                                    @if(!$n->is_read)
+                                        <form method="POST" action="{{ route('technician.notifications.read', $n->id) }}">
+                                            @csrf
+                                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
+                                            <input type="hidden" name="return_tab" value="notifications">
+                                            <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs text-white font-bold whitespace-nowrap shadow transition">
+                                                Mark as Read
+                                            </button>
+                                        </form>
+                                    @else
+                                        <span class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 whitespace-nowrap">
+                                            Read {{ $n->read_at ? $n->read_at->diffForHumans() : '' }}
+                                        </span>
+                                    @endif
+                                </div>
                             </div>
                         @empty
-                            <p class="text-xs text-slate-500 py-8 text-center">No notifications found.</p>
+                            <p class="text-xs text-slate-500 py-8 text-center">No notifications found for {{ $technician->name }}.</p>
                         @endforelse
                     </div>
                 </div>
@@ -1429,6 +1837,7 @@
                         <h3 class="text-base font-bold text-white border-b border-slate-800 pb-3">Request Official HR Document</h3>
                         <form method="POST" action="{{ route('technician.documents.request') }}" class="space-y-3 text-xs">
                             @csrf
+                            <input type="hidden" name="preview_employee_id" value="{{ $technician->id }}">
                             <div>
                                 <label class="block text-slate-300 font-semibold mb-1">Document Type *</label>
                                 <select name="document_type" required class="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-white">
@@ -1460,6 +1869,8 @@ function techPortalApp() {
     return {
         tab: @json($activeTab ?? 'dashboard'),
         mobileNavOpen: false,
+        selectedTaskStaffId: '{{ (($roleWorkbench['free_staff'] ?? collect())->first()?->id) ?? (($roleWorkbench['all_staff'] ?? collect())->first()?->id) ?? $technician->id }}',
+        selectedTaskStaffName: '',
         basicSalary: {{ (float) ($technician->basic_salary ?? 0) }},
         maxDeductionPercent: {{ (float) ($policy->max_deduction_percent ?? 33.33) }},
         leaveCategory: 'annual',
@@ -1497,7 +1908,26 @@ function techPortalApp() {
             this.tab = newTab;
             const url = new URL(window.location);
             url.searchParams.set('tab', newTab);
+            @if(auth()->user()?->isIspAdmin())
+            url.searchParams.set('preview_employee_id', '{{ $technician->id }}');
+            @endif
             window.history.replaceState({}, '', url);
+        },
+
+        selectStaffForTask(staffId, staffName) {
+            this.selectedTaskStaffId = String(staffId);
+            this.selectedTaskStaffName = staffName;
+            this.switchTab('jobs');
+            setTimeout(() => {
+                const desk = document.getElementById('customer-care-task-desk');
+                if (desk) {
+                    desk.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+                const subj = document.getElementById('task-subject-input');
+                if (subj) {
+                    subj.focus();
+                }
+            }, 80);
         },
 
         computeLeaveDays() {

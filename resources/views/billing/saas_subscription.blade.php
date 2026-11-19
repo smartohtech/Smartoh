@@ -232,7 +232,11 @@
                         </div>
 
                         <!-- Resource Quota Grid -->
-                        <div class="grid grid-cols-3 gap-2 text-center">
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                            <div class="p-2 rounded-lg bg-cyan-50/70 dark:bg-cyan-950/30 border border-cyan-200/70 dark:border-cyan-800/60">
+                                <div class="text-xs font-extrabold font-mono text-cyan-700 dark:text-cyan-300">{{ number_format($plan->resolvedMonthlyRouterUnlocks()) }}</div>
+                                <div class="text-[10px] text-cyan-700/80 dark:text-cyan-400">Unlocks/Cycle</div>
+                            </div>
                             <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-800">
                                 <div class="text-xs font-extrabold font-mono text-slate-900 dark:text-white">{{ number_format($pLimits['max_subscribers'] ?? 300) }}</div>
                                 <div class="text-[10px] text-slate-500">Subscribers</div>

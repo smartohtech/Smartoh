@@ -100,6 +100,10 @@
                 <ul class="space-y-2.5 text-xs text-slate-300 font-mono">
                     <li class="flex items-center space-x-2">
                         <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                        <span><strong>{{ number_format($plan->resolvedMonthlyRouterUnlocks()) }}</strong> Router Unlocks / Billing Cycle</span>
+                    </li>
+                    <li class="flex items-center space-x-2">
+                        <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                         <span>Up to <strong>{{ number_format($ver->features['max_subscribers'] ?? 0) }}</strong> Subscribers</span>
                     </li>
                     <li class="flex items-center space-x-2">

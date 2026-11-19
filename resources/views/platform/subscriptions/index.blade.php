@@ -9,8 +9,12 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
             <h1 class="text-xl sm:text-2xl font-extrabold text-white tracking-tight">SaaS Subscriptions &amp; Trial Timers</h1>
-            <p class="text-xs text-slate-400 mt-1">Autonomous 12-state subscription lifecycle engine tracking 7-day trials, grace periods, mid-cycle proration upgrades, and paid renewals.</p>
+            <p class="text-xs text-slate-400 mt-1">Autonomous 12-state subscription lifecycle engine tracking 7-day trials, grace periods, mid-cycle proration upgrades, router unlock entitlements, and paid renewals.</p>
         </div>
+        <a href="{{ route('platform.subscriptions.unlock-entitlements') }}" class="px-4 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-cyan-600/20 transition flex items-center space-x-2 self-start sm:self-auto">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg>
+            <span>Router Unlock Entitlements</span>
+        </a>
     </div>
 
     <!-- Pending ISP Tier Upgrade / Downgrade Requests -->

@@ -3,6 +3,8 @@
 namespace App\Services\TR069;
 
 use App\Models\ClientRouter;
+use App\Services\UDIE\Data\DeviceEvidenceData;
+use App\Services\UDIE\DiscoveryCoordinator;
 use Illuminate\Support\Facades\Log;
 
 class AcsService
@@ -54,6 +56,29 @@ class AcsService
             'optical_power_tx' => $router->optical_power_tx ?: 2.30,
             'uptime_seconds' => $router->uptime_seconds + 3600,
         ]);
+
+        // Feed verified TR-069 CWMP Inform evidence into the shared central Device Registry
+        try {
+            app(DiscoveryCoordinator::class)->ingestEvidence(new DeviceEvidenceData(
+                tenantId: (int) ($router->tenant_id ?: ($tenantId ?: 1)),
+                source: 'tr069',
+                timestamp: now()->toIso8601String(),
+                ipAddress: $router->ip_address,
+                macAddress: $router->mac_address,
+                serialNumber: $router->serial_number,
+                manufacturer: $manufacturer,
+                model: $model,
+                productClass: $model,
+                firmwareVersion: $softwareVersion,
+                deviceType: 'router',
+                customerId: $router->client_id,
+                siteId: $router->site_id,
+                confidenceContribution: 92.0,
+                rawMetadata: ['oui' => $oui, 'client_router_id' => $router->id]
+            ));
+        } catch (\Throwable $e) {
+            Log::warning("TR-069 UDIE sync skipped: {$e->getMessage()}");
+        }
 
         $soapResponse = <<<XML
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:cwmp="urn:dslforum-org:cwmp-1-0">

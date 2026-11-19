@@ -13,6 +13,10 @@ class Device extends Model
 
     protected $table = 'devices';
 
+    protected $hidden = [
+        'encrypted_credentials',
+    ];
+
     protected $fillable = [
         'tenant_id',
         'site_id',
@@ -20,17 +24,21 @@ class Device extends Model
         'service_id',
         'device_model_id',
         'tenant_device_model_id',
+        'custom_image_path',
         'parent_device_id',
         'device_type',
+        'ownership_type',
         'manufacturer',
         'model',
         'product_class',
         'serial_number',
         'mac_address',
         'ip_address',
+        'last_ip_address',
         'ipv6_addresses',
         'hostname',
         'firmware_version',
+        'last_firmware_version',
         'hardware_version',
         'vrf_id',
         'network_segment_id',
@@ -38,6 +46,7 @@ class Device extends Model
         'subnet',
         'interface',
         'status',
+        'authorization_status',
         'identification_status',
         'confidence_score',
         'fingerprint_hash',
@@ -57,6 +66,7 @@ class Device extends Model
         'vpn_peer_id',
         'raw_metadata',
         'notes',
+        'encrypted_credentials',
     ];
 
     protected $casts = [
@@ -212,5 +222,59 @@ class Device extends Model
     public function getResolvedThumbnailUrlAttribute(): string
     {
         return app(\App\Services\UDIE\DeviceImageResolver::class)->resolveImage($this, 'thumbnail');
+    }
+
+    public function getResolvedImageMetadataAttribute(): array
+    {
+        return app(\App\Services\UDIE\DeviceImageResolver::class)->resolveImageMetadata($this);
+    }
+
+    public function getCapabilityMatrixAttribute(): array
+    {
+        return app(\App\Services\UDIE\CapabilityEngine::class)->evaluateCapabilityMatrix($this);
+    }
+
+    public function getOwnershipLabelAttribute(): string
+    {
+        return match ($this->ownership_type) {
+            'customer_owned' => 'Customer-Owned',
+            'unknown'        => 'Ownership Unverified',
+            default          => 'ISP-Owned',
+        };
+    }
+
+    public function getRoleCategoryLabelAttribute(): string
+    {
+        if ($this->isBridgedOnt()) {
+            return 'Bridged ONT';
+        }
+        if ($this->parent_device_id && in_array($this->device_type, ['router', 'cpe', 'customer_gateway'], true)) {
+            return 'Downstream Router';
+        }
+
+        return match ($this->device_type) {
+            'ont', 'onu'   => 'Routed ONT / ONU',
+            'olt'          => 'GPON OLT',
+            'access_point', 'ap' => 'Access Point',
+            'switch'       => 'Network Switch',
+            'router'       => 'Router / Gateway',
+            'cpe', 'wireless_cpe' => 'Subscriber CPE',
+            default        => ucwords(str_replace('_', ' ', (string) ($this->device_type ?: 'Unknown Device'))),
+        };
+    }
+
+    public function isAuthorized(): bool
+    {
+        return ($this->authorization_status ?? 'authorized') === 'authorized';
+    }
+
+    public function isQuarantined(): bool
+    {
+        return ($this->authorization_status ?? 'authorized') === 'quarantined';
+    }
+
+    public function hasStoredCredentials(): bool
+    {
+        return !empty($this->attributes['encrypted_credentials']);
     }
 }

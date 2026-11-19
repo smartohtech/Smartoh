@@ -91,19 +91,50 @@ class DiscoveryCoordinator
                     'details' => $evidence->rawMetadata,
                 ]);
             } else {
-                // Update basic telemetry & scope
+                // Track IP and firmware changes cleanly without duplicating device records
+                $oldIp = $device->ip_address;
+                $oldFirmware = $device->firmware_version;
+                $oldCapabilities = is_array($device->capabilities) ? $device->capabilities : [];
+
                 $device->update([
-                    'ip_address' => $evidence->ipAddress ?: $device->ip_address,
-                    'vrf_id' => $evidence->vrfId ?: $device->vrf_id,
-                    'network_segment_id' => $evidence->networkSegmentId ?: $device->network_segment_id,
-                    'vlan_id' => $evidence->vlanId ?: $device->vlan_id,
-                    'customer_id' => $evidence->customerId ?: $device->customer_id,
-                    'service_id' => $evidence->serviceId ?: $device->service_id,
-                    'firmware_version' => $evidence->firmwareVersion ?: $device->firmware_version,
-                    'hardware_version' => $evidence->hardwareVersion ?: $device->hardware_version,
-                    'status' => 'online',
-                    'last_seen' => now(),
+                    'last_ip_address'      => ($evidence->ipAddress && $oldIp && $evidence->ipAddress !== $oldIp) ? $oldIp : $device->last_ip_address,
+                    'ip_address'           => $evidence->ipAddress ?: $device->ip_address,
+                    'vrf_id'               => $evidence->vrfId ?: $device->vrf_id,
+                    'network_segment_id'   => $evidence->networkSegmentId ?: $device->network_segment_id,
+                    'vlan_id'              => $evidence->vlanId ?: $device->vlan_id,
+                    'customer_id'          => $evidence->customerId ?: $device->customer_id,
+                    'service_id'           => $evidence->serviceId ?: $device->service_id,
+                    'last_firmware_version'=> ($evidence->firmwareVersion && $oldFirmware && $evidence->firmwareVersion !== $oldFirmware) ? $oldFirmware : $device->last_firmware_version,
+                    'firmware_version'     => $evidence->firmwareVersion ?: $device->firmware_version,
+                    'hardware_version'     => $evidence->hardwareVersion ?: $device->hardware_version,
+                    'hostname'             => $evidence->hostname ?: $device->hostname,
+                    'status'               => 'online',
+                    'last_seen'            => now(),
                 ]);
+
+                if ($evidence->ipAddress && $oldIp && $evidence->ipAddress !== $oldIp) {
+                    DeviceEvent::create([
+                        'tenant_id'   => $tenantId,
+                        'device_id'   => $device->id,
+                        'event_type'  => 'DEVICE_IP_CHANGED',
+                        'severity'    => 'info',
+                        'title'       => "Device IP Address Changed ({$oldIp} -> {$evidence->ipAddress})",
+                        'description' => "Existing device {$device->display_name} (MAC: {$device->mac_address}, SN: {$device->serial_number}) updated IP from {$oldIp} to {$evidence->ipAddress} without duplicating registry record.",
+                        'details'     => ['old_ip' => $oldIp, 'new_ip' => $evidence->ipAddress, 'source' => $evidence->source],
+                    ]);
+                }
+
+                if ($evidence->firmwareVersion && $oldFirmware && $evidence->firmwareVersion !== $oldFirmware) {
+                    DeviceEvent::create([
+                        'tenant_id'   => $tenantId,
+                        'device_id'   => $device->id,
+                        'event_type'  => 'DEVICE_FIRMWARE_CHANGED',
+                        'severity'    => 'warning',
+                        'title'       => "Device Firmware Changed ({$oldFirmware} -> {$evidence->firmwareVersion})",
+                        'description' => "Firmware change detected on {$device->display_name}: {$oldFirmware} -> {$evidence->firmwareVersion}. Capabilities re-evaluated.",
+                        'details'     => ['old_firmware' => $oldFirmware, 'new_firmware' => $evidence->firmwareVersion, 'source' => $evidence->source],
+                    ]);
+                }
             }
 
             // Record Anomaly Events if detected
@@ -136,6 +167,7 @@ class DiscoveryCoordinator
                 'vpn_connected' => !empty($evidence->vpnPeerId) || $evidence->source === 'vpn',
                 'snmp_verified' => $evidence->source === 'snmp',
             ];
+            $previousCapabilities = is_array($device->capabilities) ? $device->capabilities : [];
             $capabilities = $this->capabilityEngine->detectCapabilities($device, $activeSignals);
             $paths = $this->pathSelector->selectPaths($device, $capabilities);
 
@@ -146,6 +178,32 @@ class DiscoveryCoordinator
                 'management_status' => 'managed',
                 'last_management_check' => now(),
             ]);
+
+            // Emit NOC alert if capabilities changed on an existing device
+            if (!$isNew && !empty($previousCapabilities) && $previousCapabilities !== $capabilities) {
+                DeviceEvent::create([
+                    'tenant_id'   => $tenantId,
+                    'device_id'   => $device->id,
+                    'event_type'  => 'CAPABILITY_CHANGED',
+                    'severity'    => 'warning',
+                    'title'       => "Device Capabilities Changed on {$device->display_name}",
+                    'description' => "Verified management/protocol capabilities changed during {$evidence->source} discovery.",
+                    'details'     => ['old_capabilities' => $previousCapabilities, 'new_capabilities' => $capabilities],
+                ]);
+            }
+
+            // Emit NOC alert if a newly discovered device remains unknown / unidentified
+            if ($isNew && $device->identification_status === 'unknown') {
+                DeviceEvent::create([
+                    'tenant_id'   => $tenantId,
+                    'device_id'   => $device->id,
+                    'event_type'  => 'UNKNOWN_DEVICE_DETECTED',
+                    'severity'    => 'warning',
+                    'title'       => "Unidentified Device Detected ({$device->ip_address})",
+                    'description' => "Device with MAC {$device->mac_address} could not be confidently identified ({$device->confidence_score}%). Review in Devices / Router Detection.",
+                    'details'     => ['ip' => $device->ip_address, 'mac' => $device->mac_address, 'source' => $evidence->source],
+                ]);
+            }
 
             return $device->fresh([
                 'deviceModel',

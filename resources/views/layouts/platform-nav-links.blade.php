@@ -32,9 +32,14 @@
     <span>SaaS Plans &amp; Tiers</span>
 </a>
 
-<a href="{{ route('platform.subscriptions.index') }}" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl transition {{ request()->routeIs('platform.subscriptions.*') ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-800/60' }}">
+<a href="{{ route('platform.subscriptions.index') }}" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl transition {{ request()->routeIs('platform.subscriptions.index', 'platform.subscriptions.show') ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-800/60' }}">
     <svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
     <span>Subscriptions &amp; Trials</span>
+</a>
+
+<a href="{{ route('platform.subscriptions.unlock-entitlements') }}" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl transition {{ request()->routeIs('platform.subscriptions.unlock-entitlements*') ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-800/60' }}">
+    <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg>
+    <span>Router Unlock Entitlements</span>
 </a>
 
 <a href="{{ route('platform.invoices.index') }}" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl transition {{ request()->routeIs('platform.invoices.*') ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-slate-400 hover:text-white hover:bg-slate-800/60' }}">

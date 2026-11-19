@@ -9,14 +9,15 @@ use App\Models\ONTDevice;
 use App\Models\Technician;
 use App\Services\AI\AIOperationsAssistant;
 use App\Services\NOC\CapacityTelemetryService;
+use App\Services\UDIE\DeviceIntelligenceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
 class NocController extends Controller
 {
-    public function index(AIOperationsAssistant $aiAssistant, CapacityTelemetryService $capacityService)
+    public function index(AIOperationsAssistant $aiAssistant, CapacityTelemetryService $capacityService, DeviceIntelligenceService $intelligence)
     {
-        $tenantId = app()->bound('current_tenant_id') ? app('current_tenant_id') : null;
+        $tenantId = app()->bound('current_tenant_id') ? (int) app('current_tenant_id') : (int) (auth()->user()?->tenant_id ?? 1);
 
         $incidents = NOCIncident::with('technician.user')->latest('started_at')->get();
         $technicians = Technician::with('user')->where('is_available', true)->get();
@@ -35,6 +36,9 @@ class NocController extends Controller
         // Retrieve full ISP capacity & real-time telemetry metrics
         $capacityMetrics = $capacityService->getCapacityMetrics($tenantId);
 
+        // Shared Device Discovery & Capability Alerts integrated directly into NOC Center
+        $discoveryAlerts = $intelligence->getNocDiscoveryAlerts($tenantId, 20);
+
         return view('noc.index', compact(
             'incidents',
             'technicians',
@@ -42,7 +46,8 @@ class NocController extends Controller
             'onts',
             'aiFindings',
             'severityCounts',
-            'capacityMetrics'
+            'capacityMetrics',
+            'discoveryAlerts'
         ));
     }
 

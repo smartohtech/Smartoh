@@ -70,6 +70,10 @@
                         <span>Branches/Sites:</span>
                         <strong class="text-white">{{ $ver->features['max_sites'] ?? 1 }}</strong>
                     </div>
+                    <div class="flex items-center justify-between text-cyan-300">
+                        <span>Router Unlocks / Cycle:</span>
+                        <strong class="text-cyan-400">{{ number_format($plan->resolvedMonthlyRouterUnlocks()) }}</strong>
+                    </div>
                     <div class="flex items-center justify-between text-slate-300">
                         <span>API Access:</span>
                         <span class="{{ !empty($ver->features['has_api_access']) ? 'text-emerald-400 font-bold' : 'text-slate-600' }}">
@@ -162,7 +166,7 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-3 gap-3">
+                <div class="grid grid-cols-4 gap-3">
                     <div>
                         <label class="block font-medium text-slate-300 mb-1">Max Routers</label>
                         <input type="number" name="max_routers" required value="5" class="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono">
@@ -174,6 +178,10 @@
                     <div>
                         <label class="block font-medium text-slate-300 mb-1">Max Sites</label>
                         <input type="number" name="max_sites" required value="2" class="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-medium text-cyan-300 mb-1">Unlocks / Cycle</label>
+                        <input type="number" name="monthly_router_unlocks" min="0" required value="150" class="w-full px-3 py-2 bg-slate-950 border border-cyan-800 rounded-xl text-cyan-300 font-mono font-bold">
                     </div>
                 </div>
 
@@ -260,7 +268,7 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-3 gap-3">
+                <div class="grid grid-cols-4 gap-3">
                     <div>
                         <label class="block font-medium text-slate-300 mb-1">Max Routers</label>
                         <input type="number" name="max_routers" :value="activePlan?.current_version?.features?.max_routers ?? 5" required class="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono">
@@ -272,6 +280,10 @@
                     <div>
                         <label class="block font-medium text-slate-300 mb-1">Max Sites</label>
                         <input type="number" name="max_sites" :value="activePlan?.current_version?.features?.max_sites ?? 2" required class="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-medium text-cyan-300 mb-1">Unlocks / Cycle</label>
+                        <input type="number" name="monthly_router_unlocks" min="0" :value="activePlan?.monthly_router_unlocks ?? activePlan?.current_version?.features?.monthly_router_unlocks ?? 150" required class="w-full px-3 py-2 bg-slate-950 border border-cyan-800 rounded-xl text-cyan-300 font-mono font-bold">
                     </div>
                 </div>
 

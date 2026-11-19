@@ -8,4 +8,5 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 \Illuminate\Support\Facades\Schedule::command('saas:check-trials')->hourly();
+\Illuminate\Support\Facades\Schedule::command('saas:reset-router-unlock-cycles')->hourly();
 

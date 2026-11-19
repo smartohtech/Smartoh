@@ -101,6 +101,11 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-purple-400"></span>
                     <span>OLT / ONU Mgmt</span>
                 </a>
+                @php $activeUnlock = request()->routeIs('router-unlock.*'); @endphp
+                <a href="{{ route('router-unlock.index') }}" data-active-nav="{{ $activeUnlock ? 'true' : 'false' }}" class="flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 {{ $activeUnlock ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold' : '' }}">
+                    <span class="w-1.5 h-1.5 rounded-full bg-cyan-500"></span>
+                    <span>Universal Router Unlock</span>
+                </a>
                 @php $activeMikrotik = request()->routeIs('network.*'); @endphp
                 <a href="{{ route('network.mikrotik') }}" data-active-nav="{{ $activeMikrotik ? 'true' : 'false' }}" class="flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60 {{ $activeMikrotik ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold' : '' }}">
                     <span class="w-1.5 h-1.5 rounded-full bg-blue-500"></span>

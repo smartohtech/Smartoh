@@ -567,5 +567,74 @@
 
     </div>
 
+    <!-- Capability-Verified Hotspot & Wi-Fi Management (Backed by Shared Device Intelligence) -->
+    @if(isset($hotspotDevices) && $hotspotDevices->isNotEmpty())
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div>
+                <h3 class="text-sm font-extrabold text-slate-900 dark:text-white">Hotspot &amp; Wi-Fi Capability Matrix (Verified per Device)</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Only compatible hotspot and Wi-Fi features are enabled per device. Open SSIDs enforce strict isolation from private ISP subnets and router admin planes.</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                CAPABILITY-GATED HOTSPOT ENGINE
+            </span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            @foreach($hotspotDevices as $entry)
+            @php
+                $dev = $entry['device'];
+                $hs = $entry['hotspot'];
+            @endphp
+            <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-12 h-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1.5 flex items-center justify-center shrink-0">
+                            <img src="{{ $dev->resolved_thumbnail_url }}" alt="{{ $dev->display_name }}" class="w-full h-full object-contain">
+                        </div>
+                        <div class="min-w-0">
+                            <a href="{{ route('udie.show', $dev) }}" class="font-bold text-slate-900 dark:text-white hover:text-blue-600 truncate block">{{ $dev->display_name }}</a>
+                            <div class="text-[10px] font-mono text-slate-500">{{ $dev->role_category_label }} • IP: {{ $dev->ip_address ?? 'N/A' }} • FW: {{ $dev->firmware_version ?: 'Unreported' }}</div>
+                        </div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 {{ $hs['can_configure_hotspot'] ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300' : 'bg-rose-500/15 text-rose-600 dark:text-rose-300' }}">
+                        {{ $hs['can_configure_hotspot'] ? 'HOTSPOT SUPPORTED' : $hs['hotspot_state'] }}
+                    </span>
+                </div>
+
+                <!-- 8 Verified Hotspot Feature Badges -->
+                <div class="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                    @foreach($hs['features'] as $feat)
+                    <span class="px-2 py-0.5 rounded border {{ $feat['state'] === 'SUPPORTED' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300' : ($feat['state'] === 'UNSUPPORTED' ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300' : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300') }}">
+                        {{ $feat['label'] }}: {{ $feat['state'] }}
+                    </span>
+                    @endforeach
+                </div>
+
+                @if($hs['can_configure_hotspot'])
+                <form method="POST" action="{{ route('network.hotspot.configure', $dev) }}" class="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    @csrf
+                    <input type="text" name="ssid" required placeholder="SSID Name" value="{{ $dev->raw_metadata['hotspot_profile']['ssid'] ?? '' }}" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white">
+                    <select name="security_mode" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white">
+                        @if($hs['features']['wpa_wpa2_wpa3']['effective_allowed'])
+                            <option value="wpa2_wpa3">WPA / WPA2 / WPA3</option>
+                        @endif
+                        @if($hs['features']['open_ssid_support']['effective_allowed'])
+                            <option value="open_captive_portal">Open SSID (Isolated Captive Portal)</option>
+                        @endif
+                    </select>
+                    <button type="submit" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition">Apply Hotspot</button>
+                </form>
+                @else
+                <div class="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-[11px] text-rose-700 dark:text-rose-300">
+                    {{ $hs['blocking_reason'] }}
+                </div>
+                @endif
+            </div>
+            @endforeach
+        </div>
+    </div>
+    @endif
+
 </div>
 @endsection

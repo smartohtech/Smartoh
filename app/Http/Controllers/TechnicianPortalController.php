@@ -4,12 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
 use App\Models\Client;
+use App\Models\Device;
 use App\Models\FiberInfrastructure;
 use App\Models\InstallationJob;
 use App\Models\InventoryItem;
 use App\Models\Invoice;
 use App\Models\LeaveApplication;
 use App\Models\MikroTikDevice;
+use App\Models\RouterUnlockOperation;
 use App\Models\StaffAttendance;
 use App\Models\StaffLoan;
 use App\Models\StaffLoanRepayment;
@@ -19,11 +21,16 @@ use App\Models\SystemNotification;
 use App\Models\Technician;
 use App\Models\Tenant;
 use App\Models\TenantHrLoanPolicy;
+use App\Models\TicketReply;
 use App\Models\User;
 use App\Services\Hr\StaffLoanCalculatorService;
+use App\Services\UDIE\CapabilityEngine;
+use App\Services\UDIE\DeviceIntelligenceService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
 class TechnicianPortalController extends Controller
@@ -33,11 +40,87 @@ class TechnicianPortalController extends Controller
     }
 
     /**
+     * Ensure every employee (Technician) has their own dedicated, unique User account.
+     * Prevents notifications, leave applications, or loan records from ever being shared
+     * between two employees or mixed with the ISP Admin's user_id.
+     */
+    protected function ensureDedicatedStaffUser(Technician $technician, int $tenantId): User
+    {
+        $existingUser = $technician->user_id ? User::withoutGlobalScopes()->find($technician->user_id) : null;
+
+        $sharedWithOtherStaff = $technician->user_id
+            ? Technician::withoutGlobalScopes()
+                ->where('user_id', $technician->user_id)
+                ->where('id', '!=', $technician->id)
+                ->exists()
+            : false;
+
+        $isAdminOrClientUser = $existingUser && in_array($existingUser->role, ['super_admin', 'isp_admin', 'tenant_admin', 'client'], true);
+
+        if (!$existingUser || $isAdminOrClientUser || $sharedWithOtherStaff) {
+            $staffCode = $technician->staff_id_number ?: ('STF-' . $tenantId . '-' . $technician->id);
+            $email = $technician->getRawOriginal('email') ?: (strtolower($staffCode) . '@staff.smartoh.local');
+
+            if (User::withoutGlobalScopes()->where('email', $email)->exists()) {
+                $email = strtolower($staffCode) . '.' . $technician->id . '@staff.smartoh.local';
+            }
+
+            $userRole = in_array($technician->employee_role, ['billing_officer', 'finance_officer'], true)
+                ? 'billing_officer'
+                : 'technician';
+
+            $existingUser = User::withoutGlobalScopes()->create([
+                'name' => $technician->getRawOriginal('name') ?: ('Staff ' . $staffCode),
+                'email' => $email,
+                'phone' => $technician->phone ?: '+254700000000',
+                'password' => Hash::make('Smartoh@' . random_int(1000, 9999)),
+                'tenant_id' => $tenantId,
+                'role' => $userRole,
+                'is_approved' => true,
+            ]);
+
+            $technician->update([
+                'user_id' => $existingUser->id,
+                'email' => $technician->getRawOriginal('email') ?: $email,
+            ]);
+            $technician->setRelation('user', $existingUser);
+        }
+
+        // Keep employee's leave & loan user_id strictly bound to their own dedicated user_id
+        LeaveApplication::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->where('user_id', '!=', $existingUser->id)
+            ->update(['user_id' => $existingUser->id]);
+
+        StaffLoan::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $technician->id)
+            ->where('user_id', '!=', $existingUser->id)
+            ->update(['user_id' => $existingUser->id]);
+
+        return $existingUser;
+    }
+
+    /**
+     * Build a redirect back to the Staff Portal that preserves the exact individual employee context.
+     */
+    protected function portalRedirect(array $ctx, string $tab = 'dashboard')
+    {
+        $params = ['tab' => $tab];
+        if ($ctx['user']->isIspAdmin()) {
+            $params['preview_employee_id'] = $ctx['technician']->id;
+        }
+        return redirect()->route('technician.portal', $params);
+    }
+
+    /**
      * Resolve and isolate the current Employee (Technician / Staff) profile and ISP Tenant context.
      * Enforces:
      * - Super Admin is strictly prevented from automatically accessing private employee salary & loan records (403).
      * - Subscribers (clients) are blocked (403).
      * - Cross-ISP access is prevented.
+     * - Every employee's data is strictly isolated to their own individual Technician & User identity.
      */
     protected function resolveTechnicianContext(Request $request): array
     {
@@ -70,11 +153,16 @@ class TechnicianPortalController extends Controller
 
         // Allow ISP Admin to preview an employee's portal within their own ISP tenant if requested
         if ($user->isIspAdmin()) {
-            if ($request->filled('preview_employee_id')) {
-                $previewId = (int) $request->query('preview_employee_id');
+            $requestedPreviewId = $request->input('preview_employee_id');
+            if (!empty($requestedPreviewId)) {
+                $previewId = (int) $requestedPreviewId;
                 session(['active_preview_employee_id' => $previewId]);
+                Cookie::queue('active_preview_employee_id', (string) $previewId, 60 * 24 * 7);
             } else {
-                $previewId = (int) session('active_preview_employee_id', 0);
+                $previewId = (int) (session('active_preview_employee_id') ?: $request->cookie('active_preview_employee_id', 0));
+                if ($previewId > 0) {
+                    session(['active_preview_employee_id' => $previewId]);
+                }
             }
 
             if ($previewId > 0) {
@@ -89,14 +177,22 @@ class TechnicianPortalController extends Controller
             }
 
             // Prefer showing an employed staff member rather than the ISP Admin owner if no preview was selected
-            if (!$previewId) {
+            if (!$technician || !$previewId) {
                 $firstEmployedStaff = Technician::withoutGlobalScopes()
                     ->with(['supervisor', 'department', 'site'])
                     ->where('tenant_id', $tenantId)
                     ->whereHas('user', fn($q) => $q->whereNotIn('role', ['isp_admin', 'super_admin', 'client']))
                     ->first();
+                if (!$firstEmployedStaff) {
+                    $firstEmployedStaff = Technician::withoutGlobalScopes()
+                        ->with(['supervisor', 'department', 'site'])
+                        ->where('tenant_id', $tenantId)
+                        ->first();
+                }
                 if ($firstEmployedStaff) {
                     $technician = $firstEmployedStaff;
+                    session(['active_preview_employee_id' => $technician->id]);
+                    Cookie::queue('active_preview_employee_id', (string) $technician->id, 60 * 24 * 7);
                 }
             }
         }
@@ -155,6 +251,9 @@ class TechnicianPortalController extends Controller
             abort(403, 'Your Staff Portal account has been ' . $technician->portal_status . ' by your ISP Employer.');
         }
 
+        // Guarantee every employee has their own dedicated User account so notifications & records never bleed across staff
+        $this->ensureDedicatedStaffUser($technician, $tenantId);
+
         $policy = TenantHrLoanPolicy::forTenant($tenantId);
 
         return [
@@ -182,7 +281,7 @@ class TechnicianPortalController extends Controller
 
         $activeTab = $request->query('tab', 'dashboard');
 
-        // 1. Assigned Installation & Maintenance Jobs (Technician Workbench)
+        // 1. Assigned Installation & Maintenance Jobs (Strictly Individual to $technician->id)
         $jobs = InstallationJob::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('technician_id', $technician->id)
@@ -201,10 +300,10 @@ class TechnicianPortalController extends Controller
             })->count(),
         ];
 
-        // 2. Role-Adaptive Workbench Metrics for Non-Technician Roles (NOC, Billing, Support, Sales, Storekeeper, HR, etc.)
+        // 2. Role-Adaptive Workbench Metrics for Non-Technician Roles (Customer Care Staff Availability & Task Assignment, NOC, Billing, etc.)
         $roleWorkbench = $this->buildRoleWorkbenchData($technician, $tenantId);
 
-        // 3. Attendance & Working History
+        // 3. Attendance & Working History (Strictly Individual to $technician->id)
         $todayAttendance = StaffAttendance::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('technician_id', $technician->id)
@@ -219,7 +318,7 @@ class TechnicianPortalController extends Controller
             ->limit(45)
             ->get();
 
-        // 4. Leave Applications & Balances
+        // 4. Leave Applications & Balances (Strictly Individual to $technician->id)
         $leaves = LeaveApplication::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('technician_id', $technician->id)
@@ -227,7 +326,7 @@ class TechnicianPortalController extends Controller
             ->orderByDesc('created_at')
             ->get();
 
-        // 5. Staff Loans, Schedules & Repayments
+        // 5. Staff Loans, Schedules & Repayments (Strictly Individual to $technician->id)
         $loans = StaffLoan::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('technician_id', $technician->id)
@@ -243,7 +342,7 @@ class TechnicianPortalController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        // 6. Announcements, Authorized Documents & Notifications (Strictly non-confidential)
+        // 6. Announcements, Personal Documents & Individual Notifications
         $announcements = StaffRecord::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('record_type', 'announcement')
@@ -255,25 +354,39 @@ class TechnicianPortalController extends Controller
             ->limit(12)
             ->get();
 
+        // Personal employment documents, payslips, reviews & loan agreements strictly isolated to $technician->id
         $documents = StaffRecord::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
             ->where('is_confidential_admin_only', false)
-            ->where(function ($q) use ($technician) {
-                $q->where('technician_id', $technician->id)->orWhereNull('technician_id');
-            })
+            ->where('technician_id', $technician->id)
             ->whereIn('record_type', ['document', 'payroll_record', 'performance_review', 'loan_agreement', 'award'])
             ->latest()
             ->get();
 
+        // Notifications strictly isolated to this individual employee's dedicated user_id (never mixed with ISP Admin or other staff)
+        $ownLeaveRefs = $leaves->pluck('reference_number')->filter()->all();
+        $ownLoanNums = $loans->pluck('loan_number')->filter()->all();
+
         $notifications = SystemNotification::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($ctx, $technician) {
-                $q->where('user_id', $ctx['user']->id)
-                  ->orWhere('user_id', $technician->user_id);
-            })
+            ->where('user_id', $technician->user_id)
             ->latest()
-            ->limit(30)
-            ->get();
+            ->limit(40)
+            ->get()
+            ->filter(function ($notif) use ($ownLeaveRefs, $ownLoanNums, $technician) {
+                $haystack = ($notif->title ?? '') . ' ' . ($notif->message ?? '');
+                if (preg_match('/\b(LV-\d{6}-[A-Z0-9]+)\b/', $haystack, $m)) {
+                    return in_array($m[1], $ownLeaveRefs, true);
+                }
+                if (preg_match('/\b(LN-\d{6}-[A-Z0-9]+)\b/', $haystack, $m)) {
+                    return in_array($m[1], $ownLoanNums, true);
+                }
+                if (preg_match('/\b((?:STF|FLD|CC|NOC|BIL|SLS|STR)-[A-Z0-9-]+)\b/', $haystack, $m)) {
+                    return strcasecmp($m[1], (string) $technician->staff_id_number) === 0;
+                }
+                return true;
+            })
+            ->values();
 
         $tenantStaffList = $ctx['user']->isIspAdmin()
             ? Technician::withoutGlobalScopes()
@@ -281,6 +394,38 @@ class TechnicianPortalController extends Controller
                 ->orderBy('name')
                 ->get()
             : collect([$technician]);
+
+        // Assigned & site-relevant tenant devices from the shared Device Registry (strictly tenant-isolated)
+        $assignedDevices = collect();
+        $deviceOperationHistory = collect();
+        try {
+            $intelligence = app(DeviceIntelligenceService::class);
+            $capEngine = app(CapabilityEngine::class);
+            $intelligence->syncTenantHardwareIntoRegistry($tenantId);
+
+            $clientIds = $jobs->pluck('client_id')->filter()->unique()->all();
+            $devQuery = Device::withoutGlobalScopes()
+                ->with(['deviceModel', 'tenantDeviceModel', 'parentDevice', 'childDevices', 'customer', 'networkSegment'])
+                ->where('tenant_id', $tenantId);
+
+            if (!empty($clientIds)) {
+                $devQuery->orderByRaw('CASE WHEN customer_id IN (' . implode(',', array_map('intval', $clientIds)) . ') THEN 0 ELSE 1 END');
+            }
+
+            $assignedDevices = $devQuery->latest('last_seen')->limit(15)->get()->map(function (Device $dev) use ($capEngine) {
+                $dev->setAttribute('recovery_compat', $capEngine->evaluateRecoveryCompatibility($dev, RouterUnlockOperation::OP_ROUTER_UNLOCK));
+                $dev->setAttribute('hotspot_compat', $capEngine->evaluateHotspotCapabilities($dev));
+                return $dev;
+            });
+
+            $deviceOperationHistory = RouterUnlockOperation::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->latest('id')
+                ->limit(10)
+                ->get();
+        } catch (\Throwable) {
+            // Safe fallback if optional tables not yet populated
+        }
 
         return view('technician_portal.index', compact(
             'tenant',
@@ -298,12 +443,15 @@ class TechnicianPortalController extends Controller
             'announcements',
             'documents',
             'notifications',
-            'tenantStaffList'
+            'tenantStaffList',
+            'assignedDevices',
+            'deviceOperationHistory'
         ));
     }
 
     /**
      * Build dynamic role-specific workbench data so each employee role gets relevant tools.
+     * Customer Care role gets full visibility into all Engaged Staff and Free Staff for easy task assignment.
      */
     protected function buildRoleWorkbenchData(Technician $technician, int $tenantId): array
     {
@@ -315,6 +463,11 @@ class TechnicianPortalController extends Controller
             'is_field_role' => $technician->isFieldTechnicianRole(),
             'metrics' => [],
             'items' => [],
+            'free_staff' => collect(),
+            'engaged_staff' => collect(),
+            'on_leave_staff' => collect(),
+            'all_staff' => collect(),
+            'active_field_jobs' => collect(),
         ];
 
         try {
@@ -340,18 +493,89 @@ class TechnicianPortalController extends Controller
                 $data['items'] = $invoices;
             } elseif (in_array($role, ['customer_support', 'sales_officer'], true)) {
                 $tickets = class_exists(SupportTicket::class)
-                    ? SupportTicket::withoutGlobalScopes()->with('client')->where('tenant_id', $tenantId)->latest()->limit(30)->get()
+                    ? SupportTicket::withoutGlobalScopes()
+                        ->with(['client', 'assignedUser', 'replies'])
+                        ->where('tenant_id', $tenantId)
+                        ->latest()
+                        ->limit(35)
+                        ->get()
                     : collect();
+
                 $clients = class_exists(Client::class)
                     ? Client::withoutGlobalScopes()->where('tenant_id', $tenantId)->orderBy('name')->limit(100)->get()
                     : collect();
+
+                // Fetch all active/scheduled installation & maintenance jobs across the tenant
+                $activeFieldJobs = InstallationJob::withoutGlobalScopes()
+                    ->with(['client', 'technician'])
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('status', ['scheduled', 'in_progress'])
+                    ->orderBy('scheduled_at')
+                    ->get();
+
+                // Fetch today's approved leaves to know who is on leave
+                $today = now()->toDateString();
+                $onLeaveTechIds = LeaveApplication::withoutGlobalScopes()
+                    ->where('tenant_id', $tenantId)
+                    ->where('status', 'approved')
+                    ->whereDate('start_date', '<=', $today)
+                    ->whereDate('return_date', '>', $today)
+                    ->pluck('technician_id')
+                    ->all();
+
+                // Fetch all ISP staff to classify into Engaged Staff vs Free Staff for easy task assignment
+                $allStaffMembers = Technician::withoutGlobalScopes()
+                    ->with(['user', 'supervisor'])
+                    ->where('tenant_id', $tenantId)
+                    ->orderBy('name')
+                    ->get()
+                    ->map(function (Technician $st) use ($activeFieldJobs, $tickets, $onLeaveTechIds) {
+                        $staffJobs = $activeFieldJobs->where('technician_id', $st->id)->values();
+                        $staffTickets = $st->user_id
+                            ? $tickets->where('assigned_user_id', $st->user_id)
+                                ->whereIn('status', ['open', 'in_progress'])
+                                ->values()
+                            : collect();
+
+                        $activeTaskCount = $staffJobs->count() + $staffTickets->count();
+                        $isOnLeave = $st->employment_status !== 'active' || in_array($st->id, $onLeaveTechIds, true);
+
+                        if ($isOnLeave) {
+                            $availabilityState = 'on_leave';
+                        } elseif ($activeTaskCount > 0 || !$st->is_available) {
+                            $availabilityState = 'engaged';
+                        } else {
+                            $availabilityState = 'free';
+                        }
+
+                        $st->setAttribute('active_jobs_list', $staffJobs);
+                        $st->setAttribute('active_tickets_list', $staffTickets);
+                        $st->setAttribute('active_tasks_count', $activeTaskCount);
+                        $st->setAttribute('availability_state', $availabilityState);
+
+                        return $st;
+                    });
+
+                $freeStaff = $allStaffMembers->where('availability_state', 'free')->values();
+                $engagedStaff = $allStaffMembers->where('availability_state', 'engaged')->values();
+                $onLeaveStaff = $allStaffMembers->where('availability_state', 'on_leave')->values();
+
+                // Sort assignable staff with Free Staff first for easy task assignment
+                $assignableStaff = $freeStaff->concat($engagedStaff)->values();
+
                 $data['metrics'] = [
-                    ['label' => 'Total Subscriber Tickets', 'value' => $tickets->count()],
+                    ['label' => 'Free / Available Staff', 'value' => $freeStaff->count()],
+                    ['label' => 'Engaged / On-Task Staff', 'value' => $engagedStaff->count()],
                     ['label' => 'Open / In-Progress Tickets', 'value' => $tickets->whereIn('status', ['open', 'in_progress'])->count()],
-                    ['label' => 'Resolved Tickets', 'value' => $tickets->whereIn('status', ['resolved', 'closed'])->count()],
+                    ['label' => 'Active Field Dispatch Jobs', 'value' => $activeFieldJobs->count()],
                 ];
                 $data['items'] = $tickets;
                 $data['clients'] = $clients;
+                $data['free_staff'] = $freeStaff;
+                $data['engaged_staff'] = $engagedStaff;
+                $data['on_leave_staff'] = $onLeaveStaff;
+                $data['all_staff'] = $assignableStaff;
+                $data['active_field_jobs'] = $activeFieldJobs;
             } elseif ($role === 'storekeeper') {
                 $inventory = class_exists(InventoryItem::class)
                     ? InventoryItem::withoutGlobalScopes()->where('tenant_id', $tenantId)->limit(10)->get()
@@ -377,6 +601,58 @@ class TechnicianPortalController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * Resolve or auto-create a fallback Subscriber Client when Customer Care logs a walk-in task/ticket.
+     */
+    protected function resolveClientForCustomerCare(int $tenantId, ?int $clientId): Client
+    {
+        if ($clientId) {
+            $client = Client::withoutGlobalScopes()->where('tenant_id', $tenantId)->find($clientId);
+            if ($client) {
+                return $client;
+            }
+        }
+
+        $firstClient = Client::withoutGlobalScopes()->where('tenant_id', $tenantId)->first();
+        if ($firstClient) {
+            return $firstClient;
+        }
+
+        return Client::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'account_number' => 'SUB-' . $tenantId . '-' . random_int(1000, 9999),
+            'name' => 'Walk-In / General Subscriber',
+            'phone' => '+254700000000',
+            'email' => 'subscriber@smartoh.local',
+            'connection_type' => 'pppoe',
+            'status' => 'active',
+        ]);
+    }
+
+    /**
+     * Recompute a staff member's is_available flag based on whether they have any active field jobs or open tickets.
+     */
+    protected function syncStaffAvailabilityStatus(Technician $staff, int $tenantId): void
+    {
+        $activeJobsCount = InstallationJob::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('technician_id', $staff->id)
+            ->whereIn('status', ['scheduled', 'in_progress'])
+            ->count();
+
+        $activeTicketsCount = $staff->user_id
+            ? SupportTicket::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->where('assigned_user_id', $staff->user_id)
+                ->whereIn('status', ['open', 'in_progress'])
+                ->count()
+            : 0;
+
+        $staff->update([
+            'is_available' => ($activeJobsCount + $activeTicketsCount) === 0 && $staff->employment_status === 'active',
+        ]);
     }
 
     /**
@@ -413,7 +689,8 @@ class TechnicianPortalController extends Controller
                     'notes' => $request->input('notes'),
                 ]);
             }
-            $technician->update(['is_available' => true, 'last_active_at' => now()]);
+            $this->syncStaffAvailabilityStatus($technician, $tenantId);
+            $technician->update(['last_active_at' => now()]);
             $msg = 'Shift clock-in recorded at ' . now()->format('H:i') . '.';
         } else {
             if (!$attendance) {
@@ -431,7 +708,7 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id ?: $ctx['user']->id,
             'event' => 'staff_portal.attendance.' . $action,
             'auditable_type' => StaffAttendance::class,
             'auditable_id' => $attendance->id,
@@ -440,7 +717,7 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'attendance'])->with('success', $msg);
+        return $this->portalRedirect($ctx, 'attendance')->with('success', $msg);
     }
 
     /**
@@ -474,7 +751,7 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $ctx['tenant_id'],
-            'user_id' => $ctx['user']->id,
+            'user_id' => $ctx['technician']->user_id ?: $ctx['user']->id,
             'event' => 'staff_portal.attendance.correction_requested',
             'auditable_type' => StaffAttendance::class,
             'auditable_id' => $attendance->id,
@@ -488,7 +765,7 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'attendance'])
+        return $this->portalRedirect($ctx, 'attendance')
             ->with('success', 'Attendance correction request submitted to your supervisor / ISP Admin for approval.');
     }
 
@@ -535,9 +812,12 @@ class TechnicianPortalController extends Controller
             'completed_at' => $validated['status'] === 'completed' ? ($job->completed_at ?: now()) : null,
         ]);
 
+        // Automatically update staff Free / Engaged status based on remaining active jobs
+        $this->syncStaffAvailabilityStatus($ctx['technician'], $ctx['tenant_id']);
+
         AuditLog::create([
             'tenant_id' => $ctx['tenant_id'],
-            'user_id' => $ctx['user']->id,
+            'user_id' => $ctx['technician']->user_id ?: $ctx['user']->id,
             'event' => 'staff_portal.workbench_job.updated',
             'auditable_type' => InstallationJob::class,
             'auditable_id' => $job->id,
@@ -551,12 +831,168 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'jobs'])
+        return $this->portalRedirect($ctx, 'jobs')
             ->with('success', "Job {$job->job_number} updated ({$job->status}).");
     }
 
     /**
-     * Customer Care Portal: Log a new Subscriber Support Ticket directly from the Customer Care Workbench.
+     * Customer Care Portal: Assign a Field Installation/Maintenance Task OR Support Ticket to any Free/Engaged Staff Member.
+     */
+    public function assignCustomerCareTask(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $tenantId = $ctx['tenant_id'];
+        $dispatcher = $ctx['technician'];
+
+        $validated = $request->validate([
+            'assigned_technician_id' => 'required|integer',
+            'task_type'              => 'required|in:field_job,support_ticket,both',
+            'client_id'              => 'nullable|integer',
+            'subject'                => 'required|string|max:180',
+            'category'               => 'nullable|string|max:80',
+            'priority'               => 'required|in:low,medium,high,critical,urgent',
+            'scheduled_at'           => 'nullable|date',
+            'description'            => 'required|string|max:2000',
+        ]);
+
+        $targetStaff = Technician::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->findOrFail((int) $validated['assigned_technician_id']);
+
+        $this->ensureDedicatedStaffUser($targetStaff, $tenantId);
+
+        $client = $this->resolveClientForCustomerCare($tenantId, !empty($validated['client_id']) ? (int) $validated['client_id'] : null);
+        $createdRefs = [];
+
+        // 1. Create Field Installation / Maintenance Job if requested
+        if (in_array($validated['task_type'], ['field_job', 'both'], true)) {
+            $jobNumber = 'JOB-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+            $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : now()->addHour();
+
+            $job = InstallationJob::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'site_id' => $targetStaff->site_id,
+                'client_id' => $client->id,
+                'technician_id' => $targetStaff->id,
+                'job_number' => $jobNumber,
+                'scheduled_at' => $scheduledAt,
+                'status' => 'scheduled',
+                'technician_notes' => "[Assigned by {$dispatcher->name} ({$dispatcher->staff_id_number})] {$validated['subject']}: {$validated['description']}",
+            ]);
+
+            $createdRefs[] = $jobNumber;
+
+            SystemNotification::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'user_id' => $targetStaff->user_id,
+                'title' => "New Field Task Assigned ({$jobNumber})",
+                'message' => "Customer Care ({$dispatcher->name}) assigned field job {$jobNumber} for subscriber {$client->name}: {$validated['subject']}.",
+                'type' => 'info',
+                'action_url' => route('technician.portal', ['tab' => 'jobs']),
+            ]);
+        }
+
+        // 2. Create Subscriber Support Ticket if requested
+        if (in_array($validated['task_type'], ['support_ticket', 'both'], true)) {
+            $ticketNumber = 'TKT-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+            $mappedCategory = $this->mapTicketCategory($validated['category'] ?? 'no_internet');
+            $mappedPriority = $validated['priority'] === 'critical' ? 'urgent' : $validated['priority'];
+
+            $ticket = SupportTicket::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'client_id' => $client->id,
+                'assigned_user_id' => $targetStaff->user_id,
+                'ticket_number' => $ticketNumber,
+                'subject' => $validated['subject'],
+                'category' => $mappedCategory,
+                'priority' => $mappedPriority,
+                'status' => 'in_progress',
+                'sla_due_at' => now()->addHours($mappedPriority === 'urgent' ? 4 : 12),
+            ]);
+
+            TicketReply::create([
+                'support_ticket_id' => $ticket->id,
+                'user_id' => $dispatcher->user_id ?: $ctx['user']->id,
+                'is_client_reply' => false,
+                'message' => "[Assigned to {$targetStaff->name} ({$targetStaff->staff_id_number}) by {$dispatcher->name}]: " . $validated['description'],
+            ]);
+
+            $createdRefs[] = $ticketNumber;
+
+            SystemNotification::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'user_id' => $targetStaff->user_id,
+                'title' => "Support Ticket Assigned ({$ticketNumber})",
+                'message' => "Customer Care ({$dispatcher->name}) assigned ticket {$ticketNumber} ({$validated['subject']}) for {$client->name} to your queue.",
+                'type' => 'info',
+                'action_url' => route('technician.portal', ['tab' => 'jobs']),
+            ]);
+        }
+
+        // Mark target staff as Engaged
+        $targetStaff->update(['is_available' => false]);
+
+        AuditLog::log('customer_care.task_assigned', $targetStaff, null, [
+            'assigned_to_staff' => $targetStaff->staff_id_number,
+            'assigned_to_name' => $targetStaff->name,
+            'dispatched_by' => $dispatcher->staff_id_number,
+            'references' => $createdRefs,
+        ]);
+
+        return $this->portalRedirect($ctx, 'jobs')
+            ->with('success', 'Task (' . implode(' & ', $createdRefs) . ") assigned to {$targetStaff->name} ({$targetStaff->staff_id_number}). {$targetStaff->name} is now marked as Engaged and notified.");
+    }
+
+    /**
+     * Customer Care Portal: Toggle a staff member's Free / Engaged availability status.
+     */
+    public function toggleStaffAvailability(Request $request, $staffId)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $tenantId = $ctx['tenant_id'];
+
+        $staff = Technician::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->findOrFail((int) $staffId);
+
+        $newAvailable = $request->has('is_available')
+            ? $request->boolean('is_available')
+            : !$staff->is_available;
+
+        $staff->update(['is_available' => $newAvailable]);
+
+        return $this->portalRedirect($ctx, 'jobs')
+            ->with('success', "{$staff->name} ({$staff->staff_id_number}) marked as " . ($newAvailable ? 'FREE / Available for Task Assignment' : 'ENGAGED / Busy') . '.');
+    }
+
+    /**
+     * Map human-readable category strings to the support_tickets enum values.
+     */
+    protected function mapTicketCategory(string $raw): string
+    {
+        $lower = strtolower($raw);
+        if (str_contains($lower, 'connectivity') || str_contains($lower, 'los') || str_contains($lower, 'no_internet')) {
+            return 'no_internet';
+        }
+        if (str_contains($lower, 'speed') || str_contains($lower, 'slow')) {
+            return 'slow_speeds';
+        }
+        if (str_contains($lower, 'billing') || str_contains($lower, 'mpesa')) {
+            return 'billing';
+        }
+        if (str_contains($lower, 'relocat') || str_contains($lower, 'install')) {
+            return 'relocation';
+        }
+        if (str_contains($lower, 'router') || str_contains($lower, 'wi-fi') || str_contains($lower, 'ont')) {
+            return 'router_replacement';
+        }
+        return in_array($raw, ['no_internet', 'slow_speeds', 'billing', 'relocation', 'router_replacement', 'other'], true)
+            ? $raw
+            : 'other';
+    }
+
+    /**
+     * Customer Care Portal: Log a new Subscriber Support Ticket directly from the Customer Care Workbench (with optional staff assignment).
      */
     public function storeCustomerCareTicket(Request $request)
     {
@@ -566,38 +1002,73 @@ class TechnicianPortalController extends Controller
 
         $validated = $request->validate([
             'client_id' => 'nullable|integer',
+            'assigned_technician_id' => 'nullable|integer',
             'subject' => 'required|string|max:180',
             'category' => 'nullable|string|max:80',
-            'priority' => 'required|in:low,medium,high,critical',
+            'priority' => 'required|in:low,medium,high,critical,urgent',
             'description' => 'required|string|max:2000',
         ]);
 
+        $targetStaff = $technician;
+        if (!empty($validated['assigned_technician_id'])) {
+            $foundStaff = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->find((int) $validated['assigned_technician_id']);
+            if ($foundStaff) {
+                $targetStaff = $foundStaff;
+                $this->ensureDedicatedStaffUser($targetStaff, $tenantId);
+            }
+        }
+
+        $client = $this->resolveClientForCustomerCare($tenantId, !empty($validated['client_id']) ? (int) $validated['client_id'] : null);
         $ticketNumber = 'TKT-' . now()->format('Ym') . '-' . strtoupper(Str::random(4));
+        $mappedCategory = $this->mapTicketCategory($validated['category'] ?? 'no_internet');
+        $mappedPriority = $validated['priority'] === 'critical' ? 'urgent' : $validated['priority'];
 
         $ticket = SupportTicket::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
-            'client_id' => !empty($validated['client_id']) ? (int) $validated['client_id'] : null,
-            'assigned_to' => $technician->user_id ?: $ctx['user']->id,
+            'client_id' => $client->id,
+            'assigned_user_id' => $targetStaff->user_id ?: $ctx['user']->id,
             'ticket_number' => $ticketNumber,
             'subject' => $validated['subject'],
-            'category' => $validated['category'] ?? 'Technical Support',
-            'priority' => $validated['priority'],
+            'category' => $mappedCategory,
+            'priority' => $mappedPriority,
             'status' => 'open',
-            'description' => $validated['description'],
+            'sla_due_at' => now()->addHours($mappedPriority === 'urgent' ? 4 : 12),
         ]);
+
+        TicketReply::create([
+            'support_ticket_id' => $ticket->id,
+            'user_id' => $technician->user_id ?: $ctx['user']->id,
+            'is_client_reply' => false,
+            'message' => "[Logged by {$technician->name} ({$technician->staff_id_number}) — Assigned to {$targetStaff->name} ({$targetStaff->staff_id_number})]: " . $validated['description'],
+        ]);
+
+        if ($targetStaff->id !== $technician->id) {
+            $targetStaff->update(['is_available' => false]);
+            SystemNotification::withoutGlobalScopes()->create([
+                'tenant_id' => $tenantId,
+                'user_id' => $targetStaff->user_id,
+                'title' => "Support Ticket Assigned ({$ticketNumber})",
+                'message' => "Customer Care ({$technician->name}) assigned support ticket {$ticketNumber} ({$validated['subject']}) to you.",
+                'type' => 'info',
+                'action_url' => route('technician.portal', ['tab' => 'jobs']),
+            ]);
+        }
 
         AuditLog::log('customer_care.ticket_created', $ticket, null, [
             'ticket_number' => $ticketNumber,
             'subject' => $ticket->subject,
             'created_by_staff' => $technician->staff_id_number,
+            'assigned_to_staff' => $targetStaff->staff_id_number,
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'jobs'])
-            ->with('success', "Support Ticket {$ticketNumber} logged on Customer Care Desk.");
+        return $this->portalRedirect($ctx, 'jobs')
+            ->with('success', "Support Ticket {$ticketNumber} logged and assigned to {$targetStaff->name} ({$targetStaff->staff_id_number}).");
     }
 
     /**
-     * Customer Care Portal: Update Subscriber Ticket Status & Resolution Notes from the Customer Care Workbench.
+     * Customer Care Portal: Update Subscriber Ticket Status, Reassign Staff & Add Resolution Notes from the Customer Care Workbench.
      */
     public function updateCustomerCareTicket(Request $request, $ticketId)
     {
@@ -611,19 +1082,64 @@ class TechnicianPortalController extends Controller
 
         $validated = $request->validate([
             'status' => 'required|in:open,in_progress,resolved,closed',
+            'assigned_technician_id' => 'nullable|integer',
             'resolution_notes' => 'nullable|string|max:1500',
         ]);
 
-        $desc = $ticket->description;
-        if (!empty($validated['resolution_notes'])) {
-            $desc .= "\n[" . now()->format('d M H:i') . " - {$technician->name} ({$technician->staff_id_number})]: " . trim($validated['resolution_notes']);
+        $assignedUserId = $ticket->assigned_user_id;
+        $reassignedStaff = null;
+
+        if (!empty($validated['assigned_technician_id'])) {
+            $reassignedStaff = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->find((int) $validated['assigned_technician_id']);
+            if ($reassignedStaff) {
+                $this->ensureDedicatedStaffUser($reassignedStaff, $tenantId);
+                $assignedUserId = $reassignedStaff->user_id;
+            }
         }
 
         $ticket->update([
             'status' => $validated['status'],
-            'description' => $desc,
-            'resolved_at' => in_array($validated['status'], ['resolved', 'closed'], true) ? now() : null,
+            'assigned_user_id' => $assignedUserId,
         ]);
+
+        if (!empty($validated['resolution_notes']) || $reassignedStaff) {
+            $notePrefix = "[" . now()->format('d M H:i') . " - {$technician->name} ({$technician->staff_id_number})";
+            if ($reassignedStaff) {
+                $notePrefix .= " -> Assigned to {$reassignedStaff->name} ({$reassignedStaff->staff_id_number})";
+            }
+            $notePrefix .= "]: ";
+
+            TicketReply::create([
+                'support_ticket_id' => $ticket->id,
+                'user_id' => $technician->user_id ?: $ctx['user']->id,
+                'is_client_reply' => false,
+                'message' => $notePrefix . (trim((string) ($validated['resolution_notes'] ?? '')) ?: "Status updated to {$validated['status']}."),
+            ]);
+        }
+
+        if ($reassignedStaff) {
+            $this->syncStaffAvailabilityStatus($reassignedStaff, $tenantId);
+            if (in_array($validated['status'], ['open', 'in_progress'], true) && $reassignedStaff->id !== $technician->id) {
+                SystemNotification::withoutGlobalScopes()->create([
+                    'tenant_id' => $tenantId,
+                    'user_id' => $reassignedStaff->user_id,
+                    'title' => "Ticket Assigned to You ({$ticket->ticket_number})",
+                    'message' => "Customer Care ({$technician->name}) assigned ticket {$ticket->ticket_number} ({$ticket->subject}) to you.",
+                    'type' => 'info',
+                    'action_url' => route('technician.portal', ['tab' => 'jobs']),
+                ]);
+            }
+        } elseif ($ticket->assigned_user_id) {
+            $currentAssignedTech = Technician::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->where('user_id', $ticket->assigned_user_id)
+                ->first();
+            if ($currentAssignedTech) {
+                $this->syncStaffAvailabilityStatus($currentAssignedTech, $tenantId);
+            }
+        }
 
         AuditLog::log('customer_care.ticket_updated', $ticket, null, [
             'ticket_number' => $ticket->ticket_number ?? $ticket->id,
@@ -631,8 +1147,8 @@ class TechnicianPortalController extends Controller
             'updated_by_staff' => $technician->staff_id_number,
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'jobs'])
-            ->with('success', "Support Ticket updated to '{$validated['status']}' by {$technician->name}.");
+        return $this->portalRedirect($ctx, 'jobs')
+            ->with('success', "Support Ticket {$ticket->ticket_number} updated to '{$validated['status']}'" . ($reassignedStaff ? " (Assigned to {$reassignedStaff->name})" : '') . '.');
     }
 
     /**
@@ -667,11 +1183,13 @@ class TechnicianPortalController extends Controller
             'mfa_enabled' => $request->boolean('mfa_enabled', $technician->mfa_enabled),
         ]);
 
-        $ctx['user']->update(['phone' => $validated['phone']]);
+        if ($technician->user) {
+            $technician->user->update(['phone' => $validated['phone']]);
+        }
 
         AuditLog::create([
             'tenant_id' => $ctx['tenant_id'],
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id ?: $ctx['user']->id,
             'event' => 'staff_portal.profile.updated',
             'auditable_type' => Technician::class,
             'auditable_id' => $technician->id,
@@ -680,12 +1198,12 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'profile'])
+        return $this->portalRedirect($ctx, 'profile')
             ->with('success', 'Your personal contact, bank disbursement, and security preferences have been updated.');
     }
 
     /**
-     * Submit a new Leave Application from the Staff Portal.
+     * Submit a new Leave Application from the Staff Portal (Strictly tied to the individual staff member).
      */
     public function submitLeave(Request $request)
     {
@@ -730,7 +1248,7 @@ class TechnicianPortalController extends Controller
         $leave = LeaveApplication::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
             'technician_id' => $technician->id,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'reference_number' => $ref,
             'leave_category' => $validated['leave_category'],
             'other_category_specify' => $validated['other_category_specify'] ?? null,
@@ -744,9 +1262,10 @@ class TechnicianPortalController extends Controller
             'status' => 'pending',
         ]);
 
+        // Notification strictly addressed to this individual employee ($technician->user_id)
         SystemNotification::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'title' => "Leave Application Submitted ({$ref})",
             'message' => "Your {$leave->categoryLabel()} request for {$workingDays} working day(s) ({$validated['start_date']} to {$validated['return_date']}) has been routed to ISP Admin for approval.",
             'type' => 'info',
@@ -755,12 +1274,13 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'event' => 'hr.leave.submitted',
             'auditable_type' => LeaveApplication::class,
             'auditable_id' => $leave->id,
             'new_values' => [
                 'reference_number' => $ref,
+                'staff_number' => $technician->staff_id_number,
                 'category' => $leave->leave_category,
                 'start_date' => $validated['start_date'],
                 'return_date' => $validated['return_date'],
@@ -770,8 +1290,8 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'leaves'])
-            ->with('success', "Leave application {$ref} ({$workingDays} working days) submitted for employer approval.");
+        return $this->portalRedirect($ctx, 'leaves')
+            ->with('success', "Leave application {$ref} ({$workingDays} working days) submitted for {$technician->name}.");
     }
 
     /**
@@ -793,7 +1313,7 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $ctx['tenant_id'],
-            'user_id' => $ctx['user']->id,
+            'user_id' => $ctx['technician']->user_id ?: $ctx['user']->id,
             'event' => 'hr.leave.withdrawn',
             'auditable_type' => LeaveApplication::class,
             'auditable_id' => $leave->id,
@@ -802,7 +1322,7 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'leaves'])
+        return $this->portalRedirect($ctx, 'leaves')
             ->with('success', "Leave application {$leave->reference_number} has been withdrawn.");
     }
 
@@ -838,7 +1358,7 @@ class TechnicianPortalController extends Controller
     }
 
     /**
-     * Submit a Staff Loan or Salary Advance Application from the Staff Portal.
+     * Submit a Staff Loan or Salary Advance Application from the Staff Portal (Strictly tied to the individual staff member).
      */
     public function submitLoan(Request $request)
     {
@@ -907,7 +1427,7 @@ class TechnicianPortalController extends Controller
         $loan = StaffLoan::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
             'technician_id' => $technician->id,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'loan_number' => $loanNumber,
             'loan_category' => $validated['loan_category'],
             'other_category_specify' => $validated['other_category_specify'] ?? null,
@@ -926,9 +1446,10 @@ class TechnicianPortalController extends Controller
             'status' => 'pending_review',
         ]);
 
+        // Notification strictly addressed to this individual employee ($technician->user_id)
         SystemNotification::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'title' => "Staff Loan Application Submitted ({$loanNumber})",
             'message' => "Your {$loan->categoryLabel()} application for {$technician->currency} " . number_format($calc['principal'], 2) . " ({$calc['duration_months']} months, preferred deduction {$calc['preferred_deduction_pct']}%) is pending ISP Admin review.",
             'type' => 'info',
@@ -937,12 +1458,13 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id,
             'event' => 'hr.loan.submitted',
             'auditable_type' => StaffLoan::class,
             'auditable_id' => $loan->id,
             'new_values' => [
                 'loan_number' => $loanNumber,
+                'staff_number' => $technician->staff_id_number,
                 'category' => $loan->loan_category,
                 'requested_amount' => $calc['principal'],
                 'duration_months' => $calc['duration_months'],
@@ -956,8 +1478,8 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'loans'])
-            ->with('success', "Staff loan application {$loanNumber} submitted! Final loan terms and salary deduction rate are subject to ISP Admin approval.");
+        return $this->portalRedirect($ctx, 'loans')
+            ->with('success', "Staff loan application {$loanNumber} submitted for {$technician->name}! Final loan terms and salary deduction rate are subject to ISP Admin approval.");
     }
 
     /**
@@ -979,7 +1501,7 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $ctx['tenant_id'],
-            'user_id' => $ctx['user']->id,
+            'user_id' => $ctx['technician']->user_id ?: $ctx['user']->id,
             'event' => 'hr.loan.withdrawn',
             'auditable_type' => StaffLoan::class,
             'auditable_id' => $loan->id,
@@ -988,7 +1510,7 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'loans'])
+        return $this->portalRedirect($ctx, 'loans')
             ->with('success', "Loan application {$loan->loan_number} has been withdrawn.");
     }
 
@@ -1186,7 +1708,7 @@ class TechnicianPortalController extends Controller
         $record = StaffRecord::withoutGlobalScopes()->create([
             'tenant_id' => $tenantId,
             'technician_id' => $technician->id,
-            'created_by_user_id' => $ctx['user']->id,
+            'created_by_user_id' => $technician->user_id ?: $ctx['user']->id,
             'record_type' => 'document',
             'title' => 'Document Request: ' . $validated['document_type'],
             'description' => $validated['notes'],
@@ -1196,7 +1718,7 @@ class TechnicianPortalController extends Controller
 
         AuditLog::create([
             'tenant_id' => $tenantId,
-            'user_id' => $ctx['user']->id,
+            'user_id' => $technician->user_id ?: $ctx['user']->id,
             'event' => 'staff_portal.document.requested',
             'auditable_type' => StaffRecord::class,
             'auditable_id' => $record->id,
@@ -1205,18 +1727,21 @@ class TechnicianPortalController extends Controller
             'user_agent' => (string) $request->userAgent(),
         ]);
 
-        return redirect()->route('technician.portal', ['tab' => 'documents'])
+        return $this->portalRedirect($ctx, 'documents')
             ->with('success', 'Your HR document request has been submitted to ISP Administration.');
     }
 
     /**
-     * Mark an in-app notification as read.
+     * Mark an individual in-app notification as read.
      */
     public function markNotificationRead(Request $request, $notificationId)
     {
         $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+
         $notification = SystemNotification::withoutGlobalScopes()
             ->where('tenant_id', $ctx['tenant_id'])
+            ->where('user_id', $technician->user_id)
             ->findOrFail((int) $notificationId);
 
         $notification->update([
@@ -1224,6 +1749,92 @@ class TechnicianPortalController extends Controller
             'read_at' => now(),
         ]);
 
-        return back()->with('success', 'Notification marked as read.');
+        $returnTab = $request->input('return_tab', 'notifications');
+        return $this->portalRedirect($ctx, $returnTab)
+            ->with('success', 'Notification marked as read.');
+    }
+
+    /**
+     * Mark all unread notifications for this individual employee as read.
+     */
+    public function markAllNotificationsRead(Request $request)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        $technician = $ctx['technician'];
+
+        SystemNotification::withoutGlobalScopes()
+            ->where('tenant_id', $ctx['tenant_id'])
+            ->where('user_id', $technician->user_id)
+            ->where('is_read', false)
+            ->update([
+                'is_read' => true,
+                'read_at' => now(),
+            ]);
+
+        $returnTab = $request->input('return_tab', 'notifications');
+        return $this->portalRedirect($ctx, $returnTab)
+            ->with('success', 'All notifications marked as read.');
+    }
+
+    /**
+     * Technician workflow: run authorized discovery / re-identification on a tenant device.
+     */
+    public function reidentifyAssignedDevice(Request $request, Device $device, DeviceIntelligenceService $intelligence)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        if ((int) $device->tenant_id !== (int) $ctx['tenant_id']) {
+            abort(403, 'Cross-tenant device access denied.');
+        }
+
+        $intelligence->runAuthorizedSegmentDiscovery($ctx['tenant_id'], $device->network_segment_id, 'all', $ctx['user']);
+
+        return $this->portalRedirect($ctx, 'workbench')
+            ->with('success', "Authorized discovery & re-identification completed for {$device->display_name}.");
+    }
+
+    /**
+     * Technician workflow: report an incorrect automatic device identification for NOC/Admin review.
+     */
+    public function reportDeviceMismatch(Request $request, Device $device, DeviceIntelligenceService $intelligence)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        if ((int) $device->tenant_id !== (int) $ctx['tenant_id']) {
+            abort(403, 'Cross-tenant device access denied.');
+        }
+
+        $validated = $request->validate([
+            'suggested_model' => 'required|string|max:150',
+            'notes'           => 'required|string|min:5|max:500',
+        ]);
+
+        $intelligence->reportIncorrectIdentification(
+            $device,
+            $ctx['user'],
+            trim($validated['suggested_model']),
+            trim($validated['notes'])
+        );
+
+        return $this->portalRedirect($ctx, 'workbench')
+            ->with('success', "Incorrect identification report submitted for {$device->display_name}. NOC & Admin have been alerted.");
+    }
+
+    /**
+     * Technician workflow: upload a field photograph of a tenant device (stored in tenant-isolated private vault).
+     */
+    public function uploadDevicePhoto(Request $request, Device $device, DeviceIntelligenceService $intelligence)
+    {
+        $ctx = $this->resolveTechnicianContext($request);
+        if ((int) $device->tenant_id !== (int) $ctx['tenant_id']) {
+            abort(403, 'Cross-tenant device photo upload denied.');
+        }
+
+        $request->validate([
+            'device_photo' => 'required|image|mimes:jpeg,png,jpg,webp|max:4096',
+        ]);
+
+        $intelligence->storeDevicePhoto($device, $request->file('device_photo'), $ctx['user']);
+
+        return $this->portalRedirect($ctx, 'workbench')
+            ->with('success', "Field photograph uploaded for {$device->display_name}.");
     }
 }

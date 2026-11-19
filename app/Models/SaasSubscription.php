@@ -84,6 +84,38 @@ class SaasSubscription extends Model
         return $this->hasMany(SaasPlanChangeRequest::class, 'subscription_id')->latest('created_at');
     }
 
+    public function routerUnlockCycles(): HasMany
+    {
+        return $this->hasMany(RouterUnlockCycle::class, 'subscription_id')->latest('period_start');
+    }
+
+    public function routerUnlockOperations(): HasMany
+    {
+        return $this->hasMany(RouterUnlockOperation::class, 'subscription_id')->latest('id');
+    }
+
+    /**
+     * Resolve this subscription's base monthly router unlock entitlement.
+     * Respects explicit subscription custom_limits override if set by Super Admin,
+     * otherwise uses the plan's configurable monthly_router_unlocks entitlement.
+     */
+    public function resolvedMonthlyRouterUnlockAllowance(): int
+    {
+        if (is_array($this->custom_limits) && array_key_exists('router_unlock_override', $this->custom_limits) && $this->custom_limits['router_unlock_override'] !== null) {
+            return max(0, (int) $this->custom_limits['router_unlock_override']);
+        }
+
+        if ($this->plan) {
+            return $this->plan->resolvedMonthlyRouterUnlocks();
+        }
+
+        if (is_array($this->custom_limits) && isset($this->custom_limits['monthly_router_unlocks'])) {
+            return max(0, (int) $this->custom_limits['monthly_router_unlocks']);
+        }
+
+        return SaasPlan::defaultMonthlyRouterUnlocksForSlug($this->tenant?->subscription_tier);
+    }
+
     public function isTrial(): bool
     {
         return in_array($this->status, [

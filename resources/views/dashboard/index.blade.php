@@ -224,6 +224,11 @@
     </div>
     @endif
 
+    <!-- Router Unlock Subscription Usage Widget -->
+    @if(!empty($routerUnlockSummary))
+        @include('components.router-unlock-usage-widget', ['summary' => $routerUnlockSummary, 'showLaunchButton' => true])
+    @endif
+
     <!-- Row 2: Payment Revenue by Method & SMS Usage (Bar Charts) -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
         

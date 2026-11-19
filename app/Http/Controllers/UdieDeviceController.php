@@ -11,11 +11,14 @@ use App\Models\DiscoveryJob;
 use App\Models\NetworkSegment;
 use App\Models\TenantDeviceModel;
 use App\Models\Vrf;
+use App\Services\UDIE\CapabilityEngine;
 use App\Services\UDIE\ConfidenceEngine;
 use App\Services\UDIE\DeviceImageResolver;
+use App\Services\UDIE\DeviceIntelligenceService;
 use App\Services\UDIE\DiscoveryCoordinator;
 use App\Services\UDIE\IdentificationEngine;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class UdieDeviceController extends Controller
 {
@@ -153,8 +156,13 @@ class UdieDeviceController extends Controller
     /**
      * Device Detail View with Tabs: Overview, Identity, Evidence, Topology, Management, History
      */
-    public function show(Device $device)
+    public function show(Device $device, CapabilityEngine $capabilityEngine)
     {
+        $tenantId = $this->getTenantId();
+        if (!auth()->user()?->isSuperAdmin() && (int) $device->tenant_id !== $tenantId) {
+            abort(403, 'Cross-tenant device access denied.');
+        }
+
         $device->load([
             'deviceModel',
             'tenantDeviceModel',
@@ -169,10 +177,62 @@ class UdieDeviceController extends Controller
             'events' => fn($q) => $q->latest(),
         ]);
 
-        $resolvedImage = $this->imageResolver->resolveImage($device, 'full');
+        $imageMetadata = $this->imageResolver->resolveImageMetadata($device, 'full');
+        $resolvedImage = $imageMetadata['url'];
         $confidenceData = $this->confidenceEngine->calculate($device);
+        $capabilityMatrix = $capabilityEngine->evaluateCapabilityMatrix($device);
+        $hotspotCapabilities = $capabilityEngine->evaluateHotspotCapabilities($device);
 
-        return view('noc.udie.show', compact('device', 'resolvedImage', 'confidenceData'));
+        return view('noc.udie.show', compact(
+            'device',
+            'resolvedImage',
+            'imageMetadata',
+            'confidenceData',
+            'capabilityMatrix',
+            'hotspotCapabilities'
+        ));
+    }
+
+    /**
+     * Upload a tenant-isolated photograph for a specific device.
+     */
+    public function uploadPhoto(Request $request, Device $device, DeviceIntelligenceService $intelligence)
+    {
+        $tenantId = $this->getTenantId();
+        if (!auth()->user()?->isSuperAdmin() && (int) $device->tenant_id !== $tenantId) {
+            abort(403, 'Cross-tenant device photo upload denied.');
+        }
+
+        $request->validate([
+            'device_photo' => 'required|image|mimes:jpeg,png,jpg,webp|max:4096',
+        ]);
+
+        $intelligence->storeDevicePhoto($device, $request->file('device_photo'), $request->user());
+
+        return back()->with('success', "Device photograph uploaded for {$device->display_name} and stored in tenant-isolated vault.");
+    }
+
+    /**
+     * Serve a tenant-isolated device photograph securely.
+     */
+    public function servePhoto(int $device)
+    {
+        $user = auth()->user();
+        if (!$user) {
+            abort(401);
+        }
+
+        $device = Device::withoutGlobalScopes()->findOrFail($device);
+
+        if (!$user->isSuperAdmin() && (int) $user->tenant_id !== (int) $device->tenant_id) {
+            abort(403, 'Cross-tenant access to device photographs is forbidden.');
+        }
+
+        if (empty($device->custom_image_path) || !Storage::disk('local')->exists($device->custom_image_path)) {
+            abort(404, 'Device photograph not found.');
+        }
+
+        return response()->file(Storage::disk('local')->path($device->custom_image_path));
     }
 
     /**
@@ -196,14 +256,23 @@ class UdieDeviceController extends Controller
     /**
      * Manually identify an unknown device
      */
-    public function manualIdentify(Request $request, Device $device)
+    public function manualIdentify(Request $request, Device $device, DeviceIntelligenceService $intelligence)
     {
+        $tenantId = $this->getTenantId();
+        if (!auth()->user()?->isSuperAdmin() && (int) $device->tenant_id !== $tenantId) {
+            abort(403, 'Cross-tenant device identification denied.');
+        }
+
         $validated = $request->validate([
-            'manufacturer' => 'required|string|max:100',
-            'model' => 'required|string|max:100',
-            'device_type' => 'required|string|max:50',
-            'catalog_target' => 'required|in:tenant,global',
-            'custom_name' => 'nullable|string|max:150',
+            'manufacturer'     => 'required|string|max:100',
+            'model'            => 'required|string|max:100',
+            'device_type'      => 'required|string|max:50',
+            'hardware_version' => 'nullable|string|max:100',
+            'firmware_version' => 'nullable|string|max:100',
+            'ownership_type'   => 'nullable|in:isp_owned,customer_owned,unknown',
+            'catalog_target'   => 'required|in:tenant,global',
+            'custom_name'      => 'nullable|string|max:150',
+            'device_photo'     => 'nullable|image|mimes:jpeg,png,jpg,webp|max:4096',
         ]);
 
         $tenantId = $device->tenant_id;
@@ -245,15 +314,22 @@ class UdieDeviceController extends Controller
         ]);
 
         $device->update([
-            'manufacturer' => $validated['manufacturer'],
-            'model' => $validated['model'],
-            'device_type' => $validated['device_type'],
-            'device_model_id' => $globalModel->id,
+            'manufacturer'           => $validated['manufacturer'],
+            'model'                  => $validated['model'],
+            'device_type'            => $validated['device_type'],
+            'hardware_version'       => $validated['hardware_version'] ?? $device->hardware_version,
+            'firmware_version'       => $validated['firmware_version'] ?? $device->firmware_version,
+            'ownership_type'         => $validated['ownership_type'] ?? $device->ownership_type ?? 'isp_owned',
+            'device_model_id'        => $globalModel->id,
             'tenant_device_model_id' => $tenantModelId,
-            'identification_status' => 'verified',
-            'confidence_score' => 100.0,
-            'last_identified_at' => now(),
+            'identification_status'  => 'verified',
+            'confidence_score'       => 100.0,
+            'last_identified_at'     => now(),
         ]);
+
+        if ($request->hasFile('device_photo')) {
+            $intelligence->storeDevicePhoto($device, $request->file('device_photo'), $request->user());
+        }
 
         DeviceEvent::create([
             'tenant_id' => $tenantId,

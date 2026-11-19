@@ -120,6 +120,25 @@
 
                 <h3 class="text-base font-bold text-slate-900 dark:text-white mt-4">{{ $device->display_name }}</h3>
                 <p class="text-xs text-slate-500 font-mono">{{ $device->manufacturer ?? 'Vendor Unknown' }} • {{ $device->model ?? 'Model Unknown' }}</p>
+                <div class="flex items-center justify-center flex-wrap gap-1.5 mt-2">
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-500/10 text-blue-500 border border-blue-500/30">{{ $device->ownership_label }}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{{ $device->role_category_label }}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/10 text-cyan-500">{{ $imageMetadata['match_label'] ?? 'Resolved Image' }}</span>
+                </div>
+                <div class="text-[11px] font-mono text-slate-500 mt-2">
+                    HW Rev: <strong class="text-slate-800 dark:text-slate-200">{{ $device->hardware_version ?: 'Unreported' }}</strong> •
+                    FW: <strong class="text-slate-800 dark:text-slate-200">{{ $device->firmware_version ?: 'Unreported' }}</strong>
+                </div>
+
+                <!-- Tenant-Isolated Device Photograph Upload -->
+                <form method="POST" action="{{ route('udie.device.upload-photo', $device) }}" enctype="multipart/form-data" class="w-full mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-left space-y-2">
+                    @csrf
+                    <label class="block text-[10px] font-bold uppercase text-slate-400">Upload / Correct Device Photograph</label>
+                    <div class="flex items-center gap-2">
+                        <input type="file" name="device_photo" accept="image/*" required class="w-full text-[11px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[11px] file:font-semibold file:bg-blue-50 dark:file:bg-blue-950/60 file:text-blue-700 dark:file:text-blue-300">
+                        <button type="submit" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold rounded-lg shrink-0">Upload</button>
+                    </div>
+                </form>
 
                 <!-- Confidence Gauge -->
                 <div class="w-full mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -528,69 +547,49 @@
                 </div>
             </div>
 
-            <!-- Verified Capabilities Matrix -->
+            <!-- Verified 3-State Capability Matrix (Smartoh Implemented vs Device Supported vs Verified Live) -->
             <div class="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Supported Protocols &amp; Capabilities</h3>
-                
-                @php
-                    $supported = (array) ($device->supported_protocols ?? []);
-                    $capabilities = (array) ($device->capabilities ?? []);
-                @endphp
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Verified 3-State Capability Matrix</h3>
+                        <p class="text-[11px] text-slate-500">Validated against exact model, hardware revision ({{ $device->hardware_version ?: 'Std' }}), firmware ({{ $device->firmware_version ?: 'Detected' }}), and role ({{ $device->role_category_label }}).</p>
+                    </div>
+                    <div class="flex items-center gap-1.5 text-[10px] font-mono">
+                        <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">SUPPORTED</span>
+                        <span class="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/30">UNSUPPORTED</span>
+                        <span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/30">UNKNOWN</span>
+                    </div>
+                </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <!-- TR-069 CWMP -->
-                    <div class="p-3 rounded-xl border {{ in_array('tr069', $supported) ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('tr069', $supported) ? 'bg-emerald-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">TR-069 / CWMP ACS</h4>
-                            <p class="text-[11px] text-slate-500">Remote CPE configuration, WAN profiling &amp; diagnostics.</p>
+                    @foreach($capabilityMatrix ?? [] as $cap)
+                    @php
+                        $stateClasses = match($cap['state']) {
+                            'SUPPORTED'   => 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400',
+                            'UNSUPPORTED' => 'bg-rose-500/10 border-rose-500/30 text-rose-400',
+                            default       => 'bg-amber-500/10 border-amber-500/30 text-amber-400',
+                        };
+                    @endphp
+                    <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30 space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <h4 class="font-bold text-slate-900 dark:text-white">{{ $cap['label'] }}</h4>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border {{ $stateClasses }}">
+                                {{ $cap['state'] }}
+                            </span>
                         </div>
-                    </div>
-
-                    <!-- TR-181 / USP -->
-                    <div class="p-3 rounded-xl border {{ in_array('tr181_usp', $supported) ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('tr181_usp', $supported) ? 'bg-emerald-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">TR-181 / USP</h4>
-                            <p class="text-[11px] text-slate-500">User Services Platform modern real-time data model.</p>
+                        <div class="flex items-center flex-wrap gap-1.5 text-[10px] font-mono">
+                            <span class="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                Smartoh: {{ $cap['smartoh_implemented'] ? 'Implemented' : 'No' }}
+                            </span>
+                            @if($cap['verified_on_device'])
+                                <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-500 border border-cyan-500/30 font-bold">
+                                    Live Verified
+                                </span>
+                            @endif
                         </div>
+                        <p class="text-[11px] text-slate-500">{{ $cap['reason'] }}</p>
                     </div>
-
-                    <!-- MikroTik API -->
-                    <div class="p-3 rounded-xl border {{ in_array('mikrotik_api', $supported) ? 'bg-blue-500/10 border-blue-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('mikrotik_api', $supported) ? 'bg-blue-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">MikroTik RouterOS API</h4>
-                            <p class="text-[11px] text-slate-500">Direct RouterOS v6/v7 REST &amp; binary API integration.</p>
-                        </div>
-                    </div>
-
-                    <!-- WireGuard VPN -->
-                    <div class="p-3 rounded-xl border {{ in_array('wireguard_vpn', $supported) ? 'bg-cyan-500/10 border-cyan-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('wireguard_vpn', $supported) ? 'bg-cyan-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">WireGuard VPN Tunnel</h4>
-                            <p class="text-[11px] text-slate-500">Secure encrypted L3 telemetry and management backhaul.</p>
-                        </div>
-                    </div>
-
-                    <!-- SNMP -->
-                    <div class="p-3 rounded-xl border {{ in_array('snmp', $supported) ? 'bg-indigo-500/10 border-indigo-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('snmp', $supported) ? 'bg-indigo-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">SNMP v2c / v3 Polling</h4>
-                            <p class="text-[11px] text-slate-500">Interface metrics, CPU/memory, and standard MIBs.</p>
-                        </div>
-                    </div>
-
-                    <!-- OLT OMCI -->
-                    <div class="p-3 rounded-xl border {{ in_array('olt_omci', $supported) ? 'bg-purple-500/10 border-purple-500/30' : 'bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800' }} flex items-start gap-3">
-                        <span class="w-2.5 h-2.5 rounded-full mt-1 {{ in_array('olt_omci', $supported) ? 'bg-purple-500' : 'bg-slate-600' }}"></span>
-                        <div>
-                            <h4 class="font-bold text-slate-900 dark:text-white">OLT OMCI Channel</h4>
-                            <p class="text-[11px] text-slate-500">Fiber optical power, distance, and bridge profiles.</p>
-                        </div>
-                    </div>
+                    @endforeach
                 </div>
             </div>
 

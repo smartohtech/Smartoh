@@ -12,6 +12,12 @@ class SaasPlan extends Model
 {
     use HasFactory;
 
+    public const DEFAULT_ROUTER_UNLOCK_QUOTAS = [
+        'starter'    => 150,
+        'pro'        => 350,
+        'enterprise' => 1000,
+    ];
+
     protected $fillable = [
         'name',
         'slug',
@@ -20,17 +26,38 @@ class SaasPlan extends Model
         'annual_price',
         'currency',
         'trial_days',
+        'monthly_router_unlocks',
         'is_active',
         'sort_order',
     ];
 
     protected $casts = [
-        'monthly_price' => 'decimal:2',
-        'annual_price'  => 'decimal:2',
-        'trial_days'    => 'integer',
-        'is_active'     => 'boolean',
-        'sort_order'    => 'integer',
+        'monthly_price'          => 'decimal:2',
+        'annual_price'           => 'decimal:2',
+        'trial_days'             => 'integer',
+        'monthly_router_unlocks' => 'integer',
+        'is_active'              => 'boolean',
+        'sort_order'             => 'integer',
     ];
+
+    public static function defaultMonthlyRouterUnlocksForSlug(?string $slug): int
+    {
+        return self::DEFAULT_ROUTER_UNLOCK_QUOTAS[strtolower((string) $slug)] ?? 150;
+    }
+
+    public function resolvedMonthlyRouterUnlocks(): int
+    {
+        if (isset($this->attributes['monthly_router_unlocks']) && $this->attributes['monthly_router_unlocks'] !== null) {
+            return (int) $this->attributes['monthly_router_unlocks'];
+        }
+
+        $verQuota = $this->currentVersion?->features['monthly_router_unlocks'] ?? null;
+        if ($verQuota !== null) {
+            return (int) $verQuota;
+        }
+
+        return self::defaultMonthlyRouterUnlocksForSlug($this->slug);
+    }
 
     public function versions(): HasMany
     {
@@ -62,21 +89,32 @@ class SaasPlan extends Model
             return;
         }
 
-        // Also enrich any existing default plans whose version features lack included_benefits
+        // Also enrich any existing default plans whose version features lack included_benefits or monthly_router_unlocks
         foreach (SaasPlanSeeder::defaultPlansData() as $defaultPlan) {
             $plan = self::where('slug', $defaultPlan['slug'])->with('currentVersion')->first();
-            if ($plan && $plan->currentVersion) {
-                $existingFeatures = $plan->currentVersion->features ?? [];
-                if (empty($existingFeatures['included_benefits'])) {
-                    $mergedFeatures = array_merge($defaultPlan['features'], $existingFeatures);
-                    $mergedFeatures['included_benefits'] = $defaultPlan['features']['included_benefits'];
-                    $mergedFeatures['locked_benefits'] = $defaultPlan['features']['locked_benefits'];
-                    $mergedFeatures['tier_badge'] = $defaultPlan['features']['tier_badge'];
-                    $mergedFeatures['sla_tier'] = $defaultPlan['features']['sla_tier'];
-                    $mergedFeatures['support_channel'] = $defaultPlan['features']['support_channel'];
-                    $mergedFeatures['max_cpes'] = $existingFeatures['max_cpes'] ?? $defaultPlan['features']['max_cpes'];
-                    $mergedFeatures['storage_gb'] = $existingFeatures['storage_gb'] ?? $defaultPlan['features']['storage_gb'];
-                    $plan->currentVersion->update(['features' => $mergedFeatures]);
+            if ($plan) {
+                $defaultUnlockQuota = (int) ($defaultPlan['monthly_router_unlocks'] ?? self::defaultMonthlyRouterUnlocksForSlug($defaultPlan['slug']));
+                if ($plan->monthly_router_unlocks === null) {
+                    $plan->update(['monthly_router_unlocks' => $defaultUnlockQuota]);
+                }
+
+                if ($plan->currentVersion) {
+                    $existingFeatures = $plan->currentVersion->features ?? [];
+                    $needsUpdate = empty($existingFeatures['included_benefits']) || !isset($existingFeatures['monthly_router_unlocks']);
+                    if ($needsUpdate) {
+                        $mergedFeatures = array_merge($defaultPlan['features'], $existingFeatures);
+                        $mergedFeatures['included_benefits'] = !empty($existingFeatures['included_benefits'])
+                            ? $existingFeatures['included_benefits']
+                            : $defaultPlan['features']['included_benefits'];
+                        $mergedFeatures['locked_benefits'] = $existingFeatures['locked_benefits'] ?? $defaultPlan['features']['locked_benefits'];
+                        $mergedFeatures['tier_badge'] = $existingFeatures['tier_badge'] ?? $defaultPlan['features']['tier_badge'];
+                        $mergedFeatures['sla_tier'] = $existingFeatures['sla_tier'] ?? $defaultPlan['features']['sla_tier'];
+                        $mergedFeatures['support_channel'] = $existingFeatures['support_channel'] ?? $defaultPlan['features']['support_channel'];
+                        $mergedFeatures['max_cpes'] = $existingFeatures['max_cpes'] ?? $defaultPlan['features']['max_cpes'];
+                        $mergedFeatures['storage_gb'] = $existingFeatures['storage_gb'] ?? $defaultPlan['features']['storage_gb'];
+                        $mergedFeatures['monthly_router_unlocks'] = $existingFeatures['monthly_router_unlocks'] ?? $plan->monthly_router_unlocks ?? $defaultUnlockQuota;
+                        $plan->currentVersion->update(['features' => $mergedFeatures]);
+                    }
                 }
             }
         }
@@ -93,6 +131,7 @@ class SaasPlan extends Model
         }
 
         $benefits = [
+            number_format($this->resolvedMonthlyRouterUnlocks()) . ' Universal Router Unlocks per Billing Cycle',
             'Up to ' . number_format($features['max_subscribers'] ?? 300) . ' Active Subscribers',
             'Up to ' . ($features['max_routers'] ?? 3) . ' Core MikroTik / OLT Gateways',
             'Up to ' . ($features['max_staff'] ?? 3) . ' Staff & Technician Accounts',

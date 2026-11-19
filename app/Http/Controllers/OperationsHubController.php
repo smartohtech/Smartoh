@@ -3,9 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\BgpConfig;
+use App\Models\Device;
 use App\Models\MikroTikDevice;
+use App\Models\NetworkSegment;
 use App\Models\ONTDevice;
 use App\Models\OspfConfig;
+use App\Services\UDIE\DeviceIntelligenceService;
 use Illuminate\Http\Request;
 
 class OperationsHubController extends Controller
@@ -86,53 +89,104 @@ class OperationsHubController extends Controller
         return back()->with('success', "BGP Peering Session with AS{$validated['remote_as']} ({$validated['peer_name']}) established.");
     }
 
-    public function routerDetection()
+    public function routerDetection(Request $request, DeviceIntelligenceService $intelligence)
     {
-        $detectedRouters = collect([
-            (object)[
-                'id' => 1,
-                'mac_address' => '48:8F:5A:21:40:BC',
-                'ip_address' => '10.10.4.88',
-                'vendor' => 'TP-Link Corporation',
-                'discovered_via' => 'MNDP Broadcast / DHCP Snooping',
-                'status' => 'pending',
-                'detected_at' => now()->subMinutes(12)->diffForHumans(),
-                'suggested_client' => 'Walk-in Home Office',
-            ],
-            (object)[
-                'id' => 2,
-                'mac_address' => 'E4:8D:8C:99:12:04',
-                'ip_address' => '10.10.4.92',
-                'vendor' => 'Huawei Technologies Co.',
-                'discovered_via' => 'TR-069 ACS Periodic Inform',
-                'status' => 'authenticated',
-                'detected_at' => now()->subHours(2)->diffForHumans(),
-                'suggested_client' => 'John Mwangi',
-            ],
-            (object)[
-                'id' => 3,
-                'mac_address' => '74:4D:28:FE:80:11',
-                'ip_address' => '10.10.2.14',
-                'vendor' => 'Tenda Networks',
-                'discovered_via' => 'MikroTik ARP Probe (Rogue DHCP Server)',
-                'status' => 'denied',
-                'detected_at' => now()->subHours(6)->diffForHumans(),
-                'suggested_client' => 'Unmapped rogue bridge on ether3',
-            ]
-        ]);
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) ($request->user()?->tenant_id ?? 1);
 
-        return view('operations.detection', compact('detectedRouters'));
+        // Keep central device registry synced with enrolled ISP hardware (no duplicates)
+        $intelligence->syncTenantHardwareIntoRegistry($tenantId);
+
+        $query = Device::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->with(['deviceModel', 'tenantDeviceModel', 'networkSegment', 'vrf', 'evidences'])
+            ->withCount('evidences')
+            ->latest('last_seen');
+
+        if ($segmentId = $request->input('segment_id')) {
+            $query->where('network_segment_id', (int) $segmentId);
+        }
+        if ($authStatus = $request->input('authorization_status')) {
+            $query->where('authorization_status', $authStatus);
+        }
+
+        $detectedRouters = $query->get();
+        $segments = NetworkSegment::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->orderBy('name')
+            ->get();
+
+        $detectionStats = [
+            'total'          => $detectedRouters->count(),
+            'authorized'     => $detectedRouters->where('authorization_status', 'authorized')->count(),
+            'pending_review' => $detectedRouters->where('authorization_status', 'pending_review')->count(),
+            'quarantined'    => $detectedRouters->where('authorization_status', 'quarantined')->count(),
+            'unknown'        => $detectedRouters->where('identification_status', 'unknown')->count(),
+        ];
+
+        return view('operations.detection', compact('detectedRouters', 'segments', 'detectionStats'));
     }
 
-    public function authorizeDetectedRouter(Request $request)
+    public function runSegmentDiscovery(Request $request, DeviceIntelligenceService $intelligence)
     {
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) ($request->user()?->tenant_id ?? 1);
+
+        $validated = $request->validate([
+            'segment_id' => 'nullable|integer',
+            'source'     => 'nullable|string|in:all,mikrotik,olt,tr069,radius,vpn',
+        ]);
+
+        $job = $intelligence->runAuthorizedSegmentDiscovery(
+            $tenantId,
+            $validated['segment_id'] ?? null,
+            $validated['source'] ?? 'all',
+            $request->user()
+        );
+
+        return back()->with(
+            'success',
+            "Authorized discovery complete ({$job->target_scope}): {$job->devices_discovered_count} device observation(s) processed without creating duplicate records."
+        );
+    }
+
+    public function authorizeDetectedRouter(Request $request, DeviceIntelligenceService $intelligence)
+    {
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) ($request->user()?->tenant_id ?? 1);
+
+        $deviceId = $request->input('device_id');
         $mac = $request->input('mac_address');
         $action = $request->input('action'); // approve / block
 
+        $device = null;
+        if ($deviceId) {
+            $device = Device::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->where('id', (int) $deviceId)
+                ->first();
+        } elseif ($mac) {
+            $device = Device::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->whereRaw('LOWER(mac_address) = ?', [strtolower($mac)])
+                ->first();
+        }
+
+        if ($device) {
+            $intelligence->setAuthorizationStatus($device, $action === 'approve' ? 'approve' : 'block', $request->user());
+            $label = $device->display_name . ($device->mac_address ? " ({$device->mac_address})" : '');
+            if ($action === 'approve') {
+                return back()->with('success', "Device {$label} authorized and synced with central Smartoh device registry.");
+            }
+            return back()->with('success', "Device {$label} quarantined and blocked from recovery/provisioning operations.");
+        }
+
         if ($action === 'approve') {
             return back()->with('success', "Router {$mac} successfully approved and provisioned into TR-069 ACS!");
-        } else {
-            return back()->with('success', "Rogue router {$mac} blocked on MikroTik bridge firewall filter rules.");
         }
+        return back()->with('success', "Rogue router {$mac} blocked on MikroTik bridge firewall filter rules.");
     }
 }

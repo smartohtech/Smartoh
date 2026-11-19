@@ -16,6 +16,7 @@ use App\Http\Controllers\NetworkController;
 use App\Http\Controllers\NocController;
 use App\Http\Controllers\OperationsHubController;
 use App\Http\Controllers\RadiusController;
+use App\Http\Controllers\RouterUnlockController;
 use App\Http\Controllers\StaffPortalAuthController;
 use App\Http\Controllers\TechnicianPortalController;
 use App\Http\Controllers\TenantController;
@@ -28,6 +29,7 @@ use App\Http\Controllers\Platform\PlatformDashboardController;
 use App\Http\Controllers\Platform\PlatformApplicationController;
 use App\Http\Controllers\Platform\PlatformTenantController;
 use App\Http\Controllers\Platform\PlatformPlanController;
+use App\Http\Controllers\Platform\PlatformRouterUnlockController;
 use App\Http\Controllers\Platform\PlatformSubscriptionController;
 use App\Http\Controllers\Platform\PlatformInvoiceController;
 use App\Http\Controllers\Platform\PlatformAuditController;
@@ -128,6 +130,7 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/mikrotik', [NetworkController::class, 'storeRouter'])->name('mikrotik.store');
         Route::post('/mikrotik/{device}/test', [NetworkController::class, 'testConnection'])->name('mikrotik.test');
         Route::post('/mikrotik/{device}/reboot', [NetworkController::class, 'rebootRouter'])->name('mikrotik.reboot');
+        Route::post('/hotspot/{device}/configure', [NetworkController::class, 'configureHotspot'])->name('hotspot.configure');
     });
 
     // Universal CPE, TR-069, TR-181 USP, WireGuard, OLT/ONT
@@ -135,6 +138,16 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::get('/', [UniversalCpeController::class, 'index'])->name('index');
         Route::post('/ont/{ont}/optical-test', [UniversalCpeController::class, 'testOptical'])->name('ont.test');
         Route::post('/wireguard', [UniversalCpeController::class, 'createWireGuardTunnel'])->name('wireguard.store');
+    });
+
+    // Universal Router Unlock, Recovery & Hotspot Provisioning Engine (Subscription-Entitled)
+    Route::prefix('router-unlock')->name('router-unlock.')->group(function () {
+        Route::get('/', [RouterUnlockController::class, 'index'])->name('index');
+        Route::post('/execute', [RouterUnlockController::class, 'execute'])->name('execute');
+        Route::get('/summary', [RouterUnlockController::class, 'summary'])->name('summary');
+        Route::get('/device/{device}/compatibility', [RouterUnlockController::class, 'deviceCompatibility'])->name('device.compatibility');
+        Route::get('/export/operations', [RouterUnlockController::class, 'exportOperationsCsv'])->name('export.operations');
+        Route::get('/export/cycles', [RouterUnlockController::class, 'exportCyclesCsv'])->name('export.cycles');
     });
 
     // Network Operations Center (NOC)
@@ -155,6 +168,8 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/device/{device}/identify', [UdieDeviceController::class, 'manualIdentify'])->name('identify');
         Route::post('/device/{device}/identify', [UdieDeviceController::class, 'manualIdentify'])->name('devices.identify');
         Route::post('/device/{device}/reidentify', [UdieDeviceController::class, 'reidentify'])->name('reidentify');
+        Route::post('/device/{device}/upload-photo', [UdieDeviceController::class, 'uploadPhoto'])->name('device.upload-photo');
+        Route::get('/device/{device}/photo', [UdieDeviceController::class, 'servePhoto'])->name('device.photo');
         Route::get('/models', [UdieDeviceController::class, 'modelRegistry'])->name('models');
         Route::post('/models/tenant', [UdieDeviceController::class, 'storeTenantModel'])->name('models.tenant.store');
         Route::post('/discover', [UdieDeviceController::class, 'triggerDiscovery'])->name('discover');
@@ -185,8 +200,13 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/attendance/clock', [TechnicianPortalController::class, 'clockAttendance'])->name('attendance.clock');
         Route::post('/attendance/{attendance}/correction', [TechnicianPortalController::class, 'requestAttendanceCorrection'])->name('attendance.correction');
         Route::post('/workbench/job/{job}', [TechnicianPortalController::class, 'updateWorkbenchJob'])->name('workbench.job.update');
+        Route::post('/devices/{device}/reidentify', [TechnicianPortalController::class, 'reidentifyAssignedDevice'])->name('devices.reidentify');
+        Route::post('/devices/{device}/report-mismatch', [TechnicianPortalController::class, 'reportDeviceMismatch'])->name('devices.report-mismatch');
+        Route::post('/devices/{device}/upload-photo', [TechnicianPortalController::class, 'uploadDevicePhoto'])->name('devices.upload-photo');
         Route::post('/customer-care/ticket', [TechnicianPortalController::class, 'storeCustomerCareTicket'])->name('customer-care.ticket.store');
         Route::post('/customer-care/ticket/{ticket}', [TechnicianPortalController::class, 'updateCustomerCareTicket'])->name('customer-care.ticket.update');
+        Route::post('/customer-care/assign-task', [TechnicianPortalController::class, 'assignCustomerCareTask'])->name('customer-care.task.assign');
+        Route::post('/customer-care/staff/{staff}/availability', [TechnicianPortalController::class, 'toggleStaffAvailability'])->name('customer-care.staff.availability');
         Route::post('/profile', [TechnicianPortalController::class, 'updateProfile'])->name('profile.update');
         Route::post('/leave', [TechnicianPortalController::class, 'submitLeave'])->name('leave.submit');
         Route::post('/leave/{leave}/withdraw', [TechnicianPortalController::class, 'withdrawLeave'])->name('leave.withdraw');
@@ -195,6 +215,7 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/loan/{loan}/withdraw', [TechnicianPortalController::class, 'withdrawLoan'])->name('loan.withdraw');
         Route::get('/loan/{loan}/statement', [TechnicianPortalController::class, 'downloadLoanStatement'])->name('loan.statement');
         Route::post('/documents/request', [TechnicianPortalController::class, 'requestDocument'])->name('documents.request');
+        Route::post('/notifications/read-all', [TechnicianPortalController::class, 'markAllNotificationsRead'])->name('notifications.read-all');
         Route::post('/notifications/{notification}/read', [TechnicianPortalController::class, 'markNotificationRead'])->name('notifications.read');
     });
 
@@ -294,6 +315,7 @@ Route::middleware(['auth', 'enforce_subscription'])->group(function () {
         Route::post('/routing/ospf', [OperationsHubController::class, 'storeOspf'])->name('routing.ospf.store');
         Route::post('/routing/bgp', [OperationsHubController::class, 'storeBgp'])->name('routing.bgp.store');
         Route::get('/detection', [OperationsHubController::class, 'routerDetection'])->name('detection');
+        Route::post('/detection/discover', [OperationsHubController::class, 'runSegmentDiscovery'])->name('detection.discover');
         Route::post('/detection/action', [OperationsHubController::class, 'authorizeDetectedRouter'])->name('router.detection.action');
         Route::post('/quarantine', [OperationsHubController::class, 'authorizeDetectedRouter'])->name('quarantine');
     });
@@ -388,9 +410,17 @@ Route::prefix('platform')->name('platform.')->middleware(['auth', 'super_admin']
         Route::post('/{plan}/toggle-status', [PlatformPlanController::class, 'toggleStatus'])->name('toggle-status');
     });
 
-    // 4. Subscriptions & 7-Day Trial Engine
+    // 4. Subscriptions, 7-Day Trial Engine & Router Unlock Entitlements
     Route::prefix('subscriptions')->name('subscriptions.')->group(function () {
         Route::get('/', [PlatformSubscriptionController::class, 'index'])->name('index');
+
+        // Dedicated Super Admin Router Unlock Entitlements Section (must precede /{subscription})
+        Route::get('/unlock-entitlements', [PlatformRouterUnlockController::class, 'index'])->name('unlock-entitlements');
+        Route::post('/unlock-entitlements/plans/{plan}/limit', [PlatformRouterUnlockController::class, 'updatePlanLimit'])->name('unlock-entitlements.plan-limit');
+        Route::post('/unlock-entitlements/tenants/{tenant}/grant-temporary', [PlatformRouterUnlockController::class, 'grantTemporaryAllowance'])->name('unlock-entitlements.grant-temp');
+        Route::post('/unlock-entitlements/tenants/{tenant}/adjust-limit', [PlatformRouterUnlockController::class, 'adjustTenantLimit'])->name('unlock-entitlements.adjust-limit');
+        Route::get('/unlock-entitlements/audit/export', [PlatformRouterUnlockController::class, 'exportAuditCsv'])->name('unlock-entitlements.export-audit');
+
         Route::get('/{subscription}', [PlatformSubscriptionController::class, 'show'])->name('show');
         Route::post('/{subscription}/update-status', [PlatformSubscriptionController::class, 'updateStatus'])->name('update-status');
         Route::post('/{subscription}/extend-trial', [PlatformSubscriptionController::class, 'extendTrial'])->name('extend-trial');

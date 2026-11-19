@@ -681,6 +681,53 @@ function nocDashboard() {
         </div>
     </div>
 
+    <!-- Integrated Device Discovery & Capability Change Alerts (Shared Device Intelligence) -->
+    @if(isset($discoveryAlerts))
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+                <h3 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-cyan-500"></span>
+                    <span>Device Discovery, Identity &amp; Capability Alerts</span>
+                </h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Live events from the centralized device engine: new/unknown devices, disappeared hardware, IP/firmware changes, protocol failures, and unauthorized endpoints.</p>
+            </div>
+            <span class="text-xs font-bold font-mono px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                {{ $discoveryAlerts->count() }} Active Discovery Alert(s)
+            </span>
+        </div>
+
+        <div class="divide-y divide-slate-200 dark:divide-slate-800/60 p-4 space-y-2.5">
+            @forelse($discoveryAlerts as $ev)
+            <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                <div class="space-y-1">
+                    <div class="flex items-center flex-wrap gap-2">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase
+                            {{ $ev->severity === 'critical' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-500/30' : ($ev->severity === 'warning' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30' : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30') }}">
+                            {{ str_replace('_', ' ', $ev->event_type) }}
+                        </span>
+                        <strong class="text-slate-900 dark:text-white">{{ $ev->title }}</strong>
+                        <span class="text-[10px] font-mono text-slate-400">{{ $ev->created_at?->diffForHumans() }}</span>
+                    </div>
+                    <p class="text-slate-600 dark:text-slate-300 text-[11px]">{{ $ev->description }}</p>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    @if($ev->device)
+                        <a href="{{ route('udie.show', $ev->device) }}" class="px-2.5 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-[11px] font-semibold">Inspect Device</a>
+                    @endif
+                    <form method="POST" action="{{ route('udie.event.resolve', $ev) }}">
+                        @csrf
+                        <button type="submit" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold">Acknowledge</button>
+                    </form>
+                </div>
+            </div>
+            @empty
+            <div class="text-center py-5 text-slate-500 text-xs">No unresolved discovery, identity, or capability alerts.</div>
+            @endforelse
+        </div>
+    </div>
+    @endif
+
     <!-- Active NOC Incidents & Outage Alarms -->
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
         <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">

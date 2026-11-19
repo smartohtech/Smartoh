@@ -70,6 +70,65 @@
         </div>
     </div>
 
+    <!-- Router Unlock Subscription Entitlement Section -->
+    @if(!empty($routerUnlockSummary) && $subscription->tenant)
+    <div class="bg-slate-900/90 border border-cyan-500/30 rounded-2xl p-5 shadow-xl space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+                <h2 class="text-sm font-bold text-white flex items-center space-x-2">
+                    <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+                    <span>Router Unlock Entitlement — Current Billing Cycle</span>
+                </h2>
+                <p class="text-xs text-slate-400 font-mono mt-0.5">
+                    Cycle: {{ $routerUnlockSummary['cycle_key'] }} • Resets: {{ $routerUnlockSummary['next_reset_date']?->format('M d, Y') ?? 'N/A' }}
+                </p>
+            </div>
+            <a href="{{ route('platform.subscriptions.unlock-entitlements', ['search' => $subscription->tenant->name]) }}" class="px-3 py-1.5 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/30 rounded-xl text-xs font-bold transition self-start sm:self-auto">
+                Open Full Entitlement Controls &rarr;
+            </a>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 font-mono text-xs">
+            <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
+                <span class="text-[10px] text-slate-500 uppercase block">Allowance</span>
+                <span class="text-lg font-extrabold text-white">{{ number_format($routerUnlockSummary['monthly_allowance']) }}</span>
+            </div>
+            <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
+                <span class="text-[10px] text-slate-500 uppercase block">Successful</span>
+                <span class="text-lg font-extrabold text-emerald-400">{{ number_format($routerUnlockSummary['successful_unlocks']) }}</span>
+            </div>
+            <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
+                <span class="text-[10px] text-slate-500 uppercase block">Remaining</span>
+                <span class="text-lg font-extrabold {{ $routerUnlockSummary['is_exhausted'] ? 'text-rose-400' : 'text-cyan-400' }}">{{ number_format($routerUnlockSummary['remaining_unlocks']) }}</span>
+            </div>
+            <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
+                <span class="text-[10px] text-slate-500 uppercase block">Failed / Retries</span>
+                <span class="text-lg font-extrabold text-amber-400">{{ $routerUnlockSummary['failed_attempts'] }} / {{ $routerUnlockSummary['automatic_retries'] }}</span>
+            </div>
+            <div class="p-3 bg-slate-950 rounded-xl border border-slate-800">
+                <span class="text-[10px] text-slate-500 uppercase block">Usage %</span>
+                <span class="text-lg font-extrabold text-white">{{ number_format($routerUnlockSummary['usage_percentage'], 1) }}%</span>
+            </div>
+        </div>
+
+        <!-- Inline Quick Temporary Allowance Grant -->
+        <form method="POST" action="{{ route('platform.subscriptions.unlock-entitlements.grant-temp', $subscription->tenant) }}" class="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800 text-xs">
+            @csrf
+            <div>
+                <input type="number" name="bonus_amount" min="1" max="50000" placeholder="+ Bonus unlocks (e.g. 50)" required class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono">
+            </div>
+            <div class="sm:col-span-2">
+                <input type="text" name="reason" minlength="5" required placeholder="Mandatory audit reason for temporary allowance..." class="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white">
+            </div>
+            <div>
+                <button type="submit" class="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition">
+                    + Grant Temp Allowance
+                </button>
+            </div>
+        </form>
+    </div>
+    @endif
+
     <!-- 2 Columns: Trial Lifecycle Event Stream vs Generated Platform Invoices -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
 

@@ -34,10 +34,10 @@
             });
         });
     }
-}" x-init="init()" :class="{ 'dark': darkMode }">
+}" x-init="init()" x-effect="document.documentElement.classList.toggle('overflow-hidden', sidebarOpen)" :class="{ 'dark': darkMode }">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>@yield('title', 'Platform Control Panel') - Smartoh Technologies</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
 
@@ -52,7 +52,7 @@
     <!-- Mobile Drawer Overlay -->
     <div x-show="sidebarOpen" x-cloak class="lg:hidden fixed inset-0 z-50 flex">
         <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm" @click="sidebarOpen = false"></div>
-        <div class="relative flex-1 flex flex-col max-w-xs w-full bg-slate-900 border-r border-slate-800 shadow-2xl p-5 space-y-4">
+        <div class="relative flex-1 flex flex-col max-w-xs w-full max-h-[100dvh] overflow-y-auto overscroll-contain bg-slate-900 border-r border-slate-800 shadow-2xl p-5 space-y-4">
             <div class="flex items-center justify-between pb-3 border-b border-slate-800">
                 <span class="text-sm font-extrabold text-white">Platform Super Admin</span>
                 <button @click="sidebarOpen = false" class="text-slate-400 hover:text-white">&times;</button>

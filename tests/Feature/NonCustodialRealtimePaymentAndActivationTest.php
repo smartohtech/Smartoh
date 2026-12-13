@@ -16,8 +16,12 @@ use App\Models\SaasPlan;
 use App\Models\SaasSubscription;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\Voucher;
+use App\Services\Payments\Adapters\MpesaDarajaAdapter;
+use App\Services\Payments\PaymentOrchestratorService;
 use Database\Seeders\SaasPlanSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Tests\TestCase;
 
 class NonCustodialRealtimePaymentAndActivationTest extends TestCase
@@ -95,7 +99,7 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'tenant_id'              => $this->tenantA->id,
             'name'                   => 'Apex-Core-CCR2004',
             'ip_address'             => '10.10.0.1',
-            'api_port'               => 8728,
+            'api_port'               => 443,
             'api_username'           => 'admin',
             'api_password_encrypted' => encrypt('secret'),
             'is_online'              => true,
@@ -150,12 +154,173 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
         ]);
     }
 
+    public function test_unverified_mpesa_c2b_callback_stays_pending_without_creating_a_payment(): void
+    {
+        $this->gatewayA->update(['webhook_secret' => null]);
+        $payload = [
+            'TransID' => 'UNTRUSTED-NO-SECRET',
+            'TransAmount' => '3000.00',
+            'BusinessShortCode' => '409112',
+            'BillRefNumber' => 'APEX-FORGED-01',
+        ];
+        $rawJson = json_encode($payload, JSON_THROW_ON_ERROR);
+
+        $response = $this->call(
+            'POST',
+            "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}",
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            $rawJson
+        );
+
+        $response->assertStatus(202)->assertJson(['pending_verification' => true]);
+        $this->assertDatabaseMissing('payments', [
+            'external_transaction_id' => 'UNTRUSTED-NO-SECRET',
+        ]);
+        $this->assertDatabaseHas('payment_webhook_events', [
+            'provider' => 'mpesa_daraja',
+            'event_id' => 'UNTRUSTED-NO-SECRET',
+            'status' => 'pending_verification',
+            'signature_valid' => false,
+        ]);
+    }
+
+    public function test_subscriber_payment_uses_authenticated_client_not_submitted_client_id(): void
+    {
+        $subscriber = Client::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'account_number' => 'APEX-PORTAL-OWN',
+            'name' => 'Portal Subscriber',
+            'phone' => '254700111222',
+            'status' => 'active',
+        ]);
+        $otherSubscriber = Client::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantB->id,
+            'account_number' => 'METRO-PORTAL-OTHER',
+            'name' => 'Other ISP Subscriber',
+            'phone' => '254700333444',
+            'status' => 'active',
+        ]);
+        $subscriberUser = User::create([
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $subscriber->id,
+            'name' => 'Portal Subscriber',
+            'email' => 'portal-subscriber@apexfiber.co.ke',
+            'password' => bcrypt('password'),
+            'role' => 'client',
+        ]);
+
+        $response = $this->actingAs($subscriberUser)->post(route('client.pay-mpesa'), [
+            'client_id' => $otherSubscriber->id,
+            'amount' => 1000,
+        ]);
+
+        $response->assertRedirect();
+        $this->assertDatabaseHas('payments', [
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $subscriber->id,
+            'amount' => 1000,
+        ]);
+        $this->assertDatabaseMissing('payments', [
+            'tenant_id' => $this->tenantB->id,
+            'client_id' => $otherSubscriber->id,
+        ]);
+    }
+
+    public function test_subscriber_claim_voucher_and_ticket_actions_use_authenticated_client(): void
+    {
+        $subscriber = Client::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'account_number' => 'APEX-PORTAL-OWN-ACTIONS',
+            'name' => 'Portal Subscriber',
+            'phone' => '254700111222',
+            'status' => 'active',
+        ]);
+        $otherSubscriber = Client::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'account_number' => 'APEX-PORTAL-OTHER-ACTIONS',
+            'name' => 'Other ISP Subscriber',
+            'phone' => '254700333444',
+            'status' => 'active',
+        ]);
+        $subscriberUser = User::create([
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $subscriber->id,
+            'name' => 'Portal Subscriber',
+            'email' => 'portal-actions@apexfiber.co.ke',
+            'password' => bcrypt('password'),
+            'role' => 'client',
+        ]);
+
+        $this->actingAs($subscriberUser)->post(route('client.submit-claim'), [
+            'client_id' => $otherSubscriber->id,
+            'submitted_reference' => 'CLAIM-OWNERSHIP-TEST',
+            'amount' => 1000,
+        ])->assertRedirect();
+
+        $this->assertDatabaseHas('payments', [
+            'external_transaction_id' => 'CLAIM-OWNERSHIP-TEST',
+            'client_id' => $subscriber->id,
+        ]);
+        $this->assertDatabaseMissing('payments', [
+            'external_transaction_id' => 'CLAIM-OWNERSHIP-TEST',
+            'client_id' => $otherSubscriber->id,
+        ]);
+
+        Voucher::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'code' => 'VCH-OWNERSHIP-TEST',
+            'type' => 'hotspot',
+            'price' => 500,
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($subscriberUser)->post(route('client.redeem-voucher'), [
+            'client_id' => $otherSubscriber->id,
+            'voucher_code' => 'VCH-OWNERSHIP-TEST',
+        ])->assertRedirect();
+
+        $this->assertDatabaseHas('vouchers', [
+            'code' => 'VCH-OWNERSHIP-TEST',
+            'used_by_client_id' => $subscriber->id,
+        ]);
+
+        $this->actingAs($subscriberUser)->post(route('client.create-ticket'), [
+            'client_id' => $otherSubscriber->id,
+            'subject' => 'Authenticated subscriber ticket',
+            'category' => 'no_internet',
+            'priority' => 'medium',
+            'message' => 'Test message',
+        ])->assertRedirect();
+
+        $this->assertDatabaseHas('support_tickets', [
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $subscriber->id,
+            'subject' => 'Authenticated subscriber ticket',
+        ]);
+        $this->assertDatabaseMissing('support_tickets', [
+            'client_id' => $otherSubscriber->id,
+            'subject' => 'Authenticated subscriber ticket',
+        ]);
+
+        $this->actingAs($this->adminA)->post(route('client.create-ticket'), [
+            'subject' => 'Administrator cannot impersonate a subscriber',
+            'category' => 'no_internet',
+            'priority' => 'medium',
+            'message' => 'Test message',
+        ])->assertForbidden();
+    }
+
     /**
-     * 1. Valid M-Pesa C2B payment webhook is verified via signature, credited once, reconciles invoice,
+     * 1. Provider-confirmed M-Pesa C2B payment is credited once, reconciles invoice,
      * activates PPPoE/Hotspot/Static-IP immediately without waiting period, and appears in ISP A's live feed.
      */
     public function test_valid_mpesa_webhook_activates_pppoe_hotspot_and_static_subscribers_immediately(): void
     {
+        $this->enableVerifiedDarajaCallbackTestAdapter();
+
         foreach (['pppoe', 'hotspot', 'static'] as $idx => $serviceType) {
             $accNo = 'APEX-' . strtoupper($serviceType) . '-' . ($idx + 1);
             $client = Client::withoutGlobalScopes()->create([
@@ -198,8 +363,7 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
                 'LastName'          => $serviceType,
             ];
 
-            $rawJson = json_encode($payload);
-            $signature = hash_hmac('sha256', $rawJson, 'apex-webhook-secret-key');
+            $rawJson = json_encode($payload, JSON_THROW_ON_ERROR);
 
             $response = $this->call(
                 'POST',
@@ -209,7 +373,7 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
                 [],
                 [
                     'CONTENT_TYPE'          => 'application/json',
-                    'HTTP_X_MPESA_SIGNATURE'=> $signature,
+                    'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
                 ],
                 $rawJson
             );
@@ -249,6 +413,8 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
      */
     public function test_duplicate_callbacks_are_idempotent_and_never_double_credit(): void
     {
+        $this->enableVerifiedDarajaCallbackTestAdapter();
+
         $client = Client::withoutGlobalScopes()->create([
             'tenant_id'          => $this->tenantA->id,
             'mikrotik_device_id' => $this->routerA->id,
@@ -269,13 +435,12 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'MSISDN'            => '254722111222',
             'FirstName'         => 'Grace',
         ];
-        $rawJson = json_encode($payload);
-        $signature = hash_hmac('sha256', $rawJson, 'apex-webhook-secret-key');
+        $rawJson = json_encode($payload, JSON_THROW_ON_ERROR);
 
         // First callback
         $res1 = $this->call('POST', "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}", [], [], [], [
             'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_MPESA_SIGNATURE' => $signature,
+            'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
         ], $rawJson);
         $res1->assertStatus(200)->assertJson(['is_duplicate' => false]);
 
@@ -286,7 +451,7 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
         // Second identical callback (replay/duplicate)
         $res2 = $this->call('POST', "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}", [], [], [], [
             'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_MPESA_SIGNATURE' => $signature,
+            'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
         ], $rawJson);
         $res2->assertStatus(200)->assertJson(['is_duplicate' => true]);
 
@@ -303,6 +468,8 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
      */
     public function test_router_outage_queues_retries_with_accurate_status_and_recovers_when_online(): void
     {
+        $this->enableVerifiedDarajaCallbackTestAdapter();
+
         // Simulate router outage
         $this->routerA->update(['is_online' => false, 'last_error' => 'SIMULATED_OUTAGE']);
 
@@ -326,12 +493,11 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'BillRefNumber'     => 'APEX-OUTAGE-01',
             'MSISDN'            => '254733444555',
         ];
-        $rawJson = json_encode($payload);
-        $signature = hash_hmac('sha256', $rawJson, 'apex-webhook-secret-key');
+        $rawJson = json_encode($payload, JSON_THROW_ON_ERROR);
 
         $res = $this->call('POST', "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}", [], [], [], [
             'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_MPESA_SIGNATURE' => $signature,
+            'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
         ], $rawJson);
 
         $res->assertStatus(200);
@@ -346,7 +512,15 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
         $this->assertNotEquals('online', $client->connection_status, 'Must never claim Connected while router is offline');
 
         // Verify Customer Portal live-status endpoint accurately reports retrying state
-        $portalStatus = $this->actingAs($this->adminA)->getJson(route('client.live-status', ['client_id' => $client->id]));
+        $subscriberUser = User::create([
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $client->id,
+            'name' => $client->name,
+            'email' => 'outage-subscriber@apexfiber.co.ke',
+            'password' => bcrypt('password'),
+            'role' => 'client',
+        ]);
+        $portalStatus = $this->actingAs($subscriberUser)->getJson(route('client.live-status'));
         $portalStatus->assertStatus(200)->assertJson([
             'is_connected'      => false,
             'connection_status' => 'activation_retrying',
@@ -365,6 +539,61 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
         $this->assertEquals('Connected', $payment->human_lifecycle_status);
     }
 
+    public function test_activation_without_a_configured_router_retries_without_provisioning_a_fake_device(): void
+    {
+        $this->routerA->delete();
+
+        $client = Client::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'billing_plan_id' => $this->planA->id,
+            'account_number' => 'APEX-NO-ROUTER-01',
+            'name' => 'Subscriber without router',
+            'phone' => '254733444556',
+            'service_type' => 'pppoe',
+            'status' => 'suspended',
+            'connection_status' => 'restricted',
+        ]);
+        $routerCount = MikroTikDevice::withoutGlobalScopes()->count();
+
+        $job = app(\App\Services\Network\NetworkActivationOrchestrator::class)
+            ->enqueueAndExecuteActivation($client);
+
+        $this->assertSame(NetworkActivationJob::STATUS_RETRYING, $job->status);
+        $this->assertSame('No MikroTik router is configured for this tenant.', $job->last_error);
+        $this->assertNull($job->mikrotik_device_id);
+        $this->assertSame($routerCount, MikroTikDevice::withoutGlobalScopes()->count());
+        $this->assertSame('activation_retrying', $client->fresh()->connection_status);
+    }
+
+    public function test_router_connection_test_rejects_reserved_targets_but_keeps_local_private_router_simulation(): void
+    {
+        foreach (['127.0.0.1', '169.254.169.254', '224.0.0.1', 'ff02::1'] as $address) {
+            $reservedTarget = new MikroTikDevice([
+                'name' => 'Reserved target',
+                'ip_address' => $address,
+                'api_port' => 8728,
+            ]);
+            $rejected = app(\App\Services\MikroTik\MikroTikService::class)->testConnection($reservedTarget);
+
+            $this->assertFalse($rejected['success']);
+            $this->assertStringContainsString('Connection refused', $rejected['message']);
+        }
+
+        $unapprovedPort = new MikroTikDevice([
+            'name' => 'Unapproved port',
+            'ip_address' => '10.10.0.2',
+            'api_port' => 80,
+        ]);
+        $portRejected = app(\App\Services\MikroTik\MikroTikService::class)->testConnection($unapprovedPort);
+        $this->assertFalse($portRejected['success']);
+
+        $this->routerA->update(['ip_address' => '10.10.0.1', 'is_online' => false]);
+        $simulated = app(\App\Services\MikroTik\MikroTikService::class)->testConnection($this->routerA);
+
+        $this->assertTrue($simulated['success']);
+        $this->assertStringContainsString('Local simulation', $simulated['message']);
+    }
+
     /**
      * 4. Unverified payment or customer-submitted manual reference never activates service automatically.
      */
@@ -381,7 +610,7 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'connection_status'  => 'restricted',
         ]);
 
-        // 1. Forged webhook with invalid signature is rejected with 401
+        // 1. Unauthenticated native callback is stored for verification and cannot post or activate a payment.
         $payload = [
             'TransID'           => 'FAKE123456',
             'TransAmount'       => '3000.00',
@@ -393,12 +622,25 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'HTTP_X_MPESA_SIGNATURE' => 'forged-invalid-signature',
         ], json_encode($payload));
 
-        $forgedRes->assertStatus(401);
+        $forgedRes->assertStatus(202)->assertJson(['pending_verification' => true]);
+        $this->assertDatabaseHas('payment_webhook_events', [
+            'event_id' => 'FAKE123456',
+            'status' => 'pending_verification',
+            'signature_valid' => false,
+        ]);
+        $this->assertDatabaseMissing('payments', ['external_transaction_id' => 'FAKE123456']);
         $this->assertEquals('suspended', $client->fresh()->status);
 
         // 2. Customer submits manual claim via portal
-        $claimRes = $this->actingAs($this->adminA)->post(route('client.submit-claim'), [
-            'client_id'           => $client->id,
+        $clientUser = User::create([
+            'tenant_id' => $this->tenantA->id,
+            'client_id' => $client->id,
+            'name' => 'Unverified Claimant',
+            'email' => 'unverified-claimant@apexfiber.co.ke',
+            'password' => bcrypt('password'),
+            'role' => 'client',
+        ]);
+        $claimRes = $this->actingAs($clientUser)->post(route('client.submit-claim'), [
             'submitted_reference' => 'SCREENSHOT-REF-991',
             'amount'              => 3000,
             'payment_method'      => 'bank_transfer',
@@ -421,6 +663,8 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
      */
     public function test_partial_payments_multi_invoice_overpayments_and_controlled_reversals(): void
     {
+        $this->enableVerifiedDarajaCallbackTestAdapter();
+
         $client = Client::withoutGlobalScopes()->create([
             'tenant_id'          => $this->tenantA->id,
             'mikrotik_device_id' => $this->routerA->id,
@@ -465,11 +709,10 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'BillRefNumber'     => 'APEX-FIN-01',
             'MSISDN'            => '254744555666',
         ];
-        $raw1 = json_encode($payloadPartial);
-        $sig1 = hash_hmac('sha256', $raw1, 'apex-webhook-secret-key');
+        $raw1 = json_encode($payloadPartial, JSON_THROW_ON_ERROR);
         $this->call('POST', "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}", [], [], [], [
             'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_MPESA_SIGNATURE' => $sig1,
+            'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
         ], $raw1)->assertStatus(200);
 
         $this->assertEquals('paid', $inv1->fresh()->status);
@@ -485,11 +728,10 @@ class NonCustodialRealtimePaymentAndActivationTest extends TestCase
             'BillRefNumber'     => 'APEX-FIN-01',
             'MSISDN'            => '254744555666',
         ];
-        $raw2 = json_encode($payloadOver);
-        $sig2 = hash_hmac('sha256', $raw2, 'apex-webhook-secret-key');
+        $raw2 = json_encode($payloadOver, JSON_THROW_ON_ERROR);
         $this->call('POST', "/api/webhooks/payments/mpesa_daraja/{$this->tenantA->id}", [], [], [], [
             'CONTENT_TYPE' => 'application/json',
-            'HTTP_X_MPESA_SIGNATURE' => $sig2,
+            'HTTP_X_TEST_PROVIDER_VERIFIED' => '1',
         ], $raw2)->assertStatus(200);
 
         $this->assertEquals('paid', $inv2->fresh()->status);
@@ -816,5 +1058,48 @@ RSC;
             ->assertSee('0712998877')
             ->assertSee('Add Non-API Payment Account')
             ->assertSee('Add API Gateway Account');
+    }
+
+    private function enableVerifiedDarajaCallbackTestAdapter(): void
+    {
+        $orchestrator = app(PaymentOrchestratorService::class);
+        $orchestrator->registerAdapter(new class extends MpesaDarajaAdapter
+        {
+            private array $payload = [];
+
+            public function verifyWebhookSignature(Request $request, ?PaymentGateway $gateway = null): bool
+            {
+                $this->payload = $request->all();
+
+                return $request->header('X-Test-Provider-Verified') === '1';
+            }
+
+            public function parseWebhookPayload(array $payload, ?PaymentGateway $gateway = null): array
+            {
+                $parsed = parent::parseWebhookPayload($payload, $gateway);
+                if (!empty($payload['TransID'])) {
+                    $parsed['checkout_request_id'] = $payload['TransID'];
+                }
+
+                return $parsed;
+            }
+
+            public function queryTransactionStatus(string $reference, PaymentGateway $gateway): array
+            {
+                return [
+                    'success' => true,
+                    'reference' => $reference,
+                    'verification_status' => 'verified',
+                    'shortcode' => (string) ($this->payload['BusinessShortCode'] ?? ''),
+                    'merchant_reference' => (string) ($this->payload['BillRefNumber'] ?? ''),
+                    'amount' => (float) ($this->payload['TransAmount'] ?? 0),
+                    'currency' => 'KES',
+                    'external_transaction_id' => (string) ($this->payload['TransID'] ?? ''),
+                    'phone_number' => (string) ($this->payload['MSISDN'] ?? ''),
+                ];
+            }
+        });
+
+        $this->app->instance(PaymentOrchestratorService::class, $orchestrator);
     }
 }

@@ -1,11 +1,17 @@
 @extends('layouts.app')
 
 @section('content')
+@if(!$client)
+    <div class="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <h1 class="text-lg font-bold text-slate-900 dark:text-white">Subscriber profile unavailable</h1>
+        <p class="mt-2 text-sm text-slate-500 dark:text-slate-400">This account is not linked to a subscriber profile. Contact your ISP administrator for assistance.</p>
+    </div>
+@else
 <div class="space-y-6" x-data="{ 
     showTicketModal: false,
     showMpesaModal: false,
     stkPushTriggered: false,
-    mpesaAmount: {{ $client->billingPlan?->price ?: 2500 }}
+    mpesaAmount: {{ $client->billingPlan?->price ?? 'null' }}
 }">
 
     <!-- Top Subscriber Banner -->
@@ -51,9 +57,9 @@
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs text-slate-400 font-mono">
                         <div>Account ID: <span class="text-white">{{ $client->account_number }}</span></div>
                         <span>•</span>
-                        <div>PPPoE User: <span class="text-cyan-400">{{ $client->pppoe_username ?? 'dhcp-client' }}</span></div>
+                        <div>PPPoE User: <span class="text-cyan-400">{{ $client->pppoe_username ?? 'Not configured' }}</span></div>
                         <span>•</span>
-                        <div>Plan: <span class="text-white font-medium">{{ $client->billingPlan?->name ?? 'Standard Home Fiber' }}</span></div>
+                        <div>Plan: <span class="text-white font-medium">{{ $client->billingPlan?->name ?? 'No plan assigned' }}</span></div>
                         @if(isset($latestPayment) && $latestPayment)
                         <span>•</span>
                         <div>Latest Payment: <span class="text-emerald-400">{{ $latestPayment->human_lifecycle_status }}</span></div>
@@ -99,8 +105,8 @@
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between font-mono">
-                <span>Cycle Ends: {{ $client->current_cycle_end ? $client->current_cycle_end->format('M d, Y') : 'Active Ongoing' }}</span>
-                <span class="{{ $client->status === 'active' ? 'text-emerald-400' : 'text-rose-400' }}">Auto-renew ready</span>
+                <span>Cycle Ends: {{ $client->current_cycle_end ? $client->current_cycle_end->format('M d, Y') : 'Not set' }}</span>
+                <span class="{{ $client->auto_renew ? 'text-emerald-400' : 'text-slate-400' }}">{{ $client->auto_renew ? 'Auto-renew enabled' : 'Auto-renew disabled' }}</span>
             </div>
         </div>
 
@@ -109,24 +115,28 @@
             <div>
                 <div class="flex items-center justify-between">
                     <span class="text-xs font-medium text-slate-400 uppercase tracking-wider">Data Quota & Fair Usage</span>
-                    <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                        Full Speed Active
+                    <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                        {{ $usageGb === null ? 'Usage not reported' : 'Usage recorded' }}
                     </span>
                 </div>
                 <div class="mt-4 flex items-baseline justify-between">
                     <div class="text-2xl font-bold text-white">
-                        {{ $usageGb }} <span class="text-sm font-normal text-slate-400">/ {{ $quotaGb }} GB</span>
+                        @if($usageGb !== null)
+                            {{ $usageGb }} <span class="text-sm font-normal text-slate-400">/ {{ $quotaGb ? $quotaGb . ' GB' : 'quota not configured' }}</span>
+                        @else
+                            <span class="text-base font-normal text-slate-400">Data usage not reported</span>
+                        @endif
                     </div>
-                    <span class="text-xs font-mono text-cyan-400">{{ $quotaProgressPct }}% Consumed</span>
+                    <span class="text-xs font-mono text-cyan-400">{{ $quotaProgressPct === null ? 'No quota data' : $quotaProgressPct . '% Consumed' }}</span>
                 </div>
                 <div class="w-full bg-slate-800 rounded-full h-2.5 mt-4 overflow-hidden">
-                    <div class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-2.5 rounded-full transition-all duration-500" style="width: {{ $quotaProgressPct }}%"></div>
+                    <div class="bg-gradient-to-r from-emerald-500 to-cyan-500 h-2.5 rounded-full transition-all duration-500" style="width: {{ $quotaProgressPct ?? 0 }}%"></div>
                 </div>
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between font-mono">
-                <span>Speed: {{ $client->billingPlan?->download_speed_kbps ? round($client->billingPlan->download_speed_kbps / 1024) . ' Mbps' : 'Unlimited' }}</span>
-                <span class="text-slate-400">FUP Throttling: 5 Mbps</span>
+                <span>Speed: {{ $client->billingPlan?->download_speed_kbps ? round($client->billingPlan->download_speed_kbps / 1024) . ' Mbps' : 'Not configured' }}</span>
+                <span class="text-slate-400">FUP limit: {{ $quotaGb ? $quotaGb . ' GB' : 'Not configured' }}</span>
             </div>
         </div>
 
@@ -141,7 +151,6 @@
 
                 <form method="POST" action="{{ route('client.redeem-voucher') }}" class="mt-3 flex gap-2">
                     @csrf
-                    <input type="hidden" name="client_id" value="{{ $client->id }}">
                     <input type="text" name="voucher_code" placeholder="e.g. VCH-ABCD-1234" required class="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white font-mono text-xs focus:border-cyan-500 focus:outline-none uppercase">
                     <button type="submit" class="px-4 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold rounded-xl transition shrink-0">
                         Redeem
@@ -150,8 +159,8 @@
             </div>
 
             <div class="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
-                <span>Instant router session unblock</span>
-                <span class="text-emerald-400 font-mono">24/7 Automation</span>
+                <span>Voucher redemption</span>
+                <span class="text-slate-400 font-mono">Status recorded</span>
             </div>
         </div>
 
@@ -164,31 +173,31 @@
                 <h3 class="text-sm font-semibold text-white">Provisioned Hardware & TR-069 Optical Telemetry</h3>
                 <p class="text-xs text-slate-400">Premises ONT router & GPON fiber link status</p>
             </div>
-            <span class="px-2.5 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                Fiber Link Healthy
+            <span class="px-2.5 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-slate-800 text-slate-400 border border-slate-700">
+                {{ $client->ontDevice?->status ? str_replace('_', ' ', $client->ontDevice->status) : 'ONT status not reported' }}
             </span>
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono">
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
                 <div class="text-slate-500 text-[11px]">Optical Rx Power</div>
-                <div class="text-emerald-400 font-bold text-sm mt-1">-19.4 dBm</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">Optimal range (-8 to -25)</div>
+                <div class="text-slate-200 font-bold text-sm mt-1">{{ $client->ontDevice?->rx_power_dbm !== null ? $client->ontDevice->rx_power_dbm . ' dBm' : 'Not reported' }}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">Latest stored optical reading</div>
             </div>
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
                 <div class="text-slate-500 text-[11px]">Wi-Fi SSID</div>
-                <div class="text-white font-bold text-sm mt-1">{{ $client->first_name }}_Fiber_5G</div>
-                <div class="text-[10px] text-cyan-400 mt-0.5">WPA3-SAE Secured</div>
+                <div class="text-white font-bold text-sm mt-1">Not reported</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">No stored Wi-Fi profile</div>
             </div>
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
                 <div class="text-slate-500 text-[11px]">Assigned IPv4</div>
-                <div class="text-cyan-400 font-bold text-sm mt-1">{{ $client->ip_address ?? '10.100.4.152' }}</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">MikroTik Pool</div>
+                <div class="text-cyan-400 font-bold text-sm mt-1">{{ $client->assigned_ip ?? 'Not assigned' }}</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">Subscriber record</div>
             </div>
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-xl">
                 <div class="text-slate-500 text-[11px]">TR-069 ACS Status</div>
-                <div class="text-purple-400 font-bold text-sm mt-1">Periodic Inform</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">CWMP v1.4 Active</div>
+                <div class="text-slate-200 font-bold text-sm mt-1">Not reported</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">No recent inform data</div>
             </div>
         </div>
     </div>
@@ -311,7 +320,7 @@
             </div>
             @empty
             <div class="py-8 text-center text-slate-500 text-xs">
-                No support tickets found. Your fiber connection is running smoothly.
+                No support tickets are recorded.
             </div>
             @endforelse
         </div>
@@ -335,7 +344,6 @@
 
             <form method="POST" action="{{ route('client.pay-mpesa') }}" class="p-6 space-y-4">
                 @csrf
-                <input type="hidden" name="client_id" value="{{ $client->id }}">
 
                 <div>
                     <label class="block text-xs font-medium text-slate-300 mb-1">M-Pesa Phone Number</label>
@@ -347,6 +355,13 @@
                     <label class="block text-xs font-medium text-slate-300 mb-1">Renewal Amount (KES)</label>
                     <input type="number" name="amount" x-model="mpesaAmount" min="1" step="1" required class="w-full px-3 py-2 bg-slate-800/80 border border-slate-700 rounded-xl text-white font-mono text-xs focus:border-emerald-500 focus:outline-none font-bold">
                 </div>
+
+                @if(app()->environment(['local', 'testing']))
+                <label class="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+                    <input type="checkbox" name="simulate_instant_payment" value="1" class="mt-0.5">
+                    <span>Local test only: simulate a successful payment callback. No provider payment will be made.</span>
+                </label>
+                @endif
 
                 <div class="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-400 space-y-1">
                     <div class="font-semibold flex items-center space-x-1.5">
@@ -388,7 +403,6 @@
 
             <form method="POST" action="{{ route('client.create-ticket') }}" class="p-6 space-y-4">
                 @csrf
-                <input type="hidden" name="client_id" value="{{ $client->id }}">
 
                 <div>
                     <label class="block text-xs font-medium text-slate-300 mb-1">Issue Subject *</label>
@@ -437,4 +451,5 @@
     </div>
 
 </div>
+@endif
 @endsection

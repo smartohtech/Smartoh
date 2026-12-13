@@ -402,7 +402,13 @@ class UdieDeviceController extends Controller
 
         $job->refresh();
 
-        return back()->with('success', "UDIE Discovery sweep completed! Discovered: {$job->devices_discovered_count} device(s), Identified: {$job->devices_identified_count} device(s).");
+        if ($job->status === 'failed') {
+            return back()->with('error', $job->error_message ?: 'Device discovery could not be completed.');
+        }
+
+        $simulationLabel = app()->environment(['local', 'testing']) ? 'LOCAL SIMULATION: ' : '';
+
+        return back()->with('success', "{$simulationLabel}UDIE Discovery sweep completed. Discovered: {$job->devices_discovered_count} device(s), Identified: {$job->devices_identified_count} device(s).");
     }
 
     /**

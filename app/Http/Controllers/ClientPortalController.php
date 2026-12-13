@@ -15,31 +15,16 @@ use Illuminate\Support\Str;
 
 class ClientPortalController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $client = null;
-        if (auth()->check() && auth()->user()->client_id) {
-            $client = Client::find(auth()->user()->client_id);
-        }
-
+        $user = $request->user();
+        $client = $user?->isClient() && $user->client_id && $user->tenant_id
+            ? $this->authenticatedClient($request)->load([
+                'billingPlan', 'invoices', 'payments', 'supportTickets.replies', 'latestActivationJob', 'ontDevice',
+            ])
+            : null;
         if (!$client) {
-            $client = Client::with(['billingPlan', 'invoices', 'payments', 'supportTickets.replies', 'latestActivationJob'])->first();
-        }
-
-        if (!$client) {
-            $tenant = \App\Models\Tenant::first() ?? \App\Models\Tenant::create(['name' => 'Demo ISP', 'status' => 'active']);
-            $client = Client::create([
-                'tenant_id'           => $tenant->id,
-                'name'                => 'Demo Subscriber',
-                'email'               => 'subscriber@smartoh.net',
-                'phone'               => '254700112233',
-                'account_number'      => 'ACC-1001',
-                'status'              => 'active',
-                'connection_status'   => 'online',
-                'current_cycle_start' => now()->startOfMonth(),
-                'current_cycle_end'   => now()->endOfMonth(),
-                'data_usage_bytes'    => 125 * 1024 * 1024 * 1024,
-            ]);
+            return view('client_portal.index', ['client' => null]);
         }
 
         $latestInvoice = Invoice::where('client_id', $client->id)->latest('issue_date')->first();
@@ -52,9 +37,13 @@ class ClientPortalController extends Controller
         $cycleProgressPct = min(100, round((($totalCycleDays - $daysRemaining) / $totalCycleDays) * 100));
 
         // Data usage in GB
-        $usageGb = round($client->data_usage_bytes / (1024 * 1024 * 1024), 2);
-        $quotaGb = $client->billingPlan?->fup_limit_gb ?: 500;
-        $quotaProgressPct = min(100, round(($usageGb / $quotaGb) * 100));
+        $usageGb = $client->data_usage_bytes === null
+            ? null
+            : round($client->data_usage_bytes / (1024 * 1024 * 1024), 2);
+        $quotaGb = $client->billingPlan?->fup_limit_gb;
+        $quotaProgressPct = $usageGb !== null && $quotaGb > 0
+            ? min(100, round(($usageGb / $quotaGb) * 100))
+            : null;
 
         return view('client_portal.index', compact(
             'client',
@@ -79,13 +68,12 @@ class ClientPortalController extends Controller
      */
     public function liveStatus(Request $request)
     {
-        $clientId = $request->query('client_id') ?? auth()->user()?->client_id;
-        $client = $clientId ? Client::find($clientId) : Client::first();
-
-        if (!$client) {
+        $user = $request->user();
+        if (!$user?->isClient() || !$user->client_id || !$user->tenant_id) {
             return response()->json(['success' => false, 'message' => 'Subscriber not found'], 404);
         }
 
+        $client = $this->authenticatedClient($request);
         $latestPayment = Payment::where('client_id', $client->id)->latest('id')->first();
 
         return response()->json([
@@ -110,15 +98,17 @@ class ClientPortalController extends Controller
     public function payMpesa(Request $request, MpesaDarajaService $mpesa)
     {
         $request->validate([
-            'client_id' => 'required|exists:clients,id',
             'amount'    => 'required|numeric|min:1',
         ]);
 
-        $client = Client::findOrFail($request->client_id);
+        $client = $this->authenticatedClient($request);
         $res = $mpesa->initiateStkPush($client, (float) $request->amount);
 
-        // If sandbox instant callback is requested (default in local portal), process callback through orchestrator
-        if (!$request->has('await_webhook') || !$request->boolean('await_webhook')) {
+        if (!$res['success']) {
+            return back()->with('error', $res['message']);
+        }
+
+        if ($request->boolean('simulate_instant_payment') && app()->environment(['local', 'testing'])) {
             $mockCallback = [
                 'Body' => [
                     'stkCallback' => [
@@ -150,14 +140,13 @@ class ClientPortalController extends Controller
     public function submitManualClaim(Request $request, PaymentOrchestratorService $orchestrator)
     {
         $validated = $request->validate([
-            'client_id'           => 'required|exists:clients,id',
             'submitted_reference' => 'required|string|max:100',
             'amount'              => 'required|numeric|min:1',
             'payment_method'      => 'nullable|string|max:50',
             'notes'               => 'nullable|string|max:500',
         ]);
 
-        $client = Client::findOrFail($validated['client_id']);
+        $client = $this->authenticatedClient($request);
         $payment = $orchestrator->submitUnverifiedManualClaim(
             $client,
             $validated['submitted_reference'],
@@ -175,11 +164,10 @@ class ClientPortalController extends Controller
     public function redeemVoucher(Request $request, BillingEngine $engine)
     {
         $request->validate([
-            'client_id'    => 'required|exists:clients,id',
             'voucher_code' => 'required|string',
         ]);
 
-        $client = Client::findOrFail($request->client_id);
+        $client = $this->authenticatedClient($request);
         $res = $engine->redeemVoucher($client, $request->voucher_code);
 
         return back()->with($res['success'] ? 'success' : 'error', $res['message']);
@@ -188,16 +176,16 @@ class ClientPortalController extends Controller
     public function createTicket(Request $request)
     {
         $validated = $request->validate([
-            'client_id' => 'required|exists:clients,id',
             'subject'   => 'required|string|max:255',
             'category'  => 'required|in:no_internet,slow_speeds,billing,relocation,router_replacement,other',
             'priority'  => 'required|in:low,medium,high,urgent',
             'message'   => 'required|string',
         ]);
 
-        $client = Client::findOrFail($validated['client_id']);
+        $client = $this->authenticatedClient($request);
 
         $ticket = SupportTicket::create([
+            'tenant_id'     => $client->tenant_id,
             'client_id'     => $client->id,
             'ticket_number' => 'TCK-' . strtoupper(Str::random(6)),
             'subject'       => $validated['subject'],
@@ -214,5 +202,17 @@ class ClientPortalController extends Controller
         ]);
 
         return back()->with('success', "Support ticket {$ticket->ticket_number} submitted. A technician has been notified.");
+    }
+
+    private function authenticatedClient(Request $request): Client
+    {
+        $user = $request->user();
+        if (!$user?->isClient() || !$user->client_id || !$user->tenant_id) {
+            abort(403, 'A subscriber account is required.');
+        }
+
+        return Client::withoutGlobalScopes()
+            ->where('tenant_id', $user->tenant_id)
+            ->findOrFail($user->client_id);
     }
 }

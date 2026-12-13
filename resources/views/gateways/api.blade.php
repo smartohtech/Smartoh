@@ -219,9 +219,20 @@
                     </div>
                 </div>
 
+                <div x-show="selectedApiProvider === 'paypal'" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-slate-300 mb-1">PayPal Webhook ID</label>
+                        <input type="text" name="webhook_id" autocomplete="off" class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-medium text-slate-700 dark:text-slate-300 mb-1">PayPal Merchant ID</label>
+                        <input type="text" name="merchant_id" autocomplete="off" class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white font-mono">
+                    </div>
+                </div>
+
                 <div>
-                    <label class="block font-medium text-slate-700 dark:text-slate-300 mb-1">Webhook Signing Secret (Optional — auto-generated if blank)</label>
-                    <input type="text" name="webhook_secret" placeholder="HMAC Webhook Secret for callback verification" class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white font-mono">
+                    <label class="block font-medium text-slate-700 dark:text-slate-300 mb-1">Custom Integration HMAC Secret (Optional)</label>
+                    <input type="password" name="webhook_secret" autocomplete="new-password" placeholder="Only used by providers that document HMAC callbacks" class="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white font-mono">
                 </div>
 
                 <div class="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-slate-800">

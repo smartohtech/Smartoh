@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Smartoh Technologies - Autonomous ISP Networking &amp; Fiber Infrastructure</title>
     <meta name="description" content="Next-generation autonomous ISP billing, live fiber optic diagnostics, MikroTik RouterOS v7 automation, RADIUS AAA and instant M-Pesa settlement for modern network operators.">
     <meta name="keywords" content="ISP billing, MikroTik automation, fiber optic diagnostics, OTDR, PPPoE billing, RADIUS AAA, Daraja M-Pesa, Kenya ISP, Smartoh Technologies">
@@ -1526,7 +1526,7 @@
 <section id="motion-tools">
     <div class="section-tag">Interactive Hardware Virtualizer</div>
     <h2 class="section-title">Motion Networking Tools: Fiber &amp; Router Core</h2>
-    <p class="section-desc">Experience real carrier-grade hardware telemetry. Simulate optical laser pulses, inspect core router port states, and test live throughput with zero physical equipment.</p>
+    <p class="section-desc">Interactive visual simulation only. The sample optical, port and throughput values are not connected to live equipment or production telemetry.</p>
 
     <div class="motion-tools-grid">
         <!-- 1. HIGH SPEED FIBER OPTIC & OTDR ENGINE -->
@@ -1574,7 +1574,7 @@
 
             <button class="btn-test-fiber" onclick="burstLaserPulse()">
                 <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                Inject Supercharged Photon Burst &amp; Test OTDR
+                Run visual fiber-path simulation
             </button>
         </div>
 
@@ -1587,7 +1587,7 @@
                 </div>
                 <div class="panel-status-pill" style="color:#10b981; border-color:#10b981; background:rgba(16,185,129,0.1);">
                     <span class="live-pulse-dot" style="background:#10b981;"></span>
-                    SYNCED v7.16
+                    DEMO TELEMETRY
                 </div>
             </div>
 

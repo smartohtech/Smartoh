@@ -17,15 +17,20 @@ class BankStatementAndManualAdapter implements PaymentProviderAdapterInterface
 
     public function verifyWebhookSignature(Request $request, ?PaymentGateway $gateway = null): bool
     {
-        if ($gateway && !empty($gateway->webhook_secret)) {
-            $sig = $request->header('X-Bank-Signature') ?? $request->header('X-Webhook-Signature');
-            if (!$sig) {
-                return false;
-            }
-            $expected = hash_hmac('sha256', $request->getContent(), $gateway->webhook_secret);
-            return hash_equals($expected, (string) $sig) || hash_equals($gateway->webhook_secret, (string) $sig);
+        if (!$gateway || empty($gateway->webhook_secret)) {
+            return false;
         }
-        return false; // Bank webhooks without configured secret are never trusted automatically
+
+        $signature = $request->header('X-Bank-Signature')
+            ?? $request->header('X-Webhook-Signature');
+        if (!is_string($signature) || $signature === '') {
+            return false;
+        }
+
+        return hash_equals(
+            hash_hmac('sha256', $request->getContent(), $gateway->webhook_secret),
+            $signature
+        );
     }
 
     public function parseWebhookPayload(array $payload, ?PaymentGateway $gateway = null): array

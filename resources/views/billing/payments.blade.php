@@ -313,12 +313,14 @@
                     <input type="number" step="0.01" name="amount" value="4000.00" required class="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono">
                 </div>
 
-                <div class="p-3 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center space-x-2">
-                    <input type="checkbox" name="simulate_instant_payment" value="1" checked id="sim_check" class="rounded bg-slate-800 border-slate-700 text-emerald-500">
-                    <label for="sim_check" class="text-slate-300 cursor-pointer">
-                        Simulate sandbox callback confirmation & immediate network activation
+                @if(app()->environment(['local', 'testing']))
+                <div class="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-start space-x-2">
+                    <input type="checkbox" name="simulate_instant_payment" value="1" id="sim_check" class="mt-0.5 rounded bg-slate-800 border-slate-700 text-amber-500">
+                    <label for="sim_check" class="text-amber-300 cursor-pointer">
+                        Local test only: simulate a successful provider callback. No real payment will be made.
                     </label>
                 </div>
+                @endif
 
                 <div class="flex items-center justify-end space-x-3 pt-3 border-t border-slate-800">
                     <button type="button" @click="stkModal = false" class="px-4 py-2 bg-slate-800 text-slate-300 rounded-xl">Cancel</button>

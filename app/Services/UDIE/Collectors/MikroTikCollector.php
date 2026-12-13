@@ -22,9 +22,9 @@ class MikroTikCollector
         // 1. Ingest the MikroTik router itself
         $routerEvidence = new DeviceEvidenceData($tenantId, 'mikrotik_api', [
             'manufacturer' => 'MikroTik',
-            'model' => $systemInfo['model'] ?? ($router->model ?: 'CCR2004-16G-2S+'),
-            'serialNumber' => $systemInfo['serial'] ?? 'MK' . substr(md5($router->name . $router->ip_address), 0, 10),
-            'firmwareVersion' => $systemInfo['version'] ?? ($router->routeros_version ?: 'v7.16'),
+            'model' => $systemInfo['resource'][0]['board-name'] ?? $systemInfo['model'] ?? $router->model,
+            'serialNumber' => $systemInfo['serial'] ?? null,
+            'firmwareVersion' => $systemInfo['resource'][0]['version'] ?? $systemInfo['version'] ?? $router->routeros_version,
             'ipAddress' => $router->ip_address,
             'hostname' => $router->name,
             'deviceType' => 'router',
@@ -34,26 +34,59 @@ class MikroTikCollector
                 'cpu_load' => $router->cpu_load,
                 'api_port' => $router->api_port,
                 'router_id' => $router->id,
+                'router_identity' => $systemInfo['identity'][0]['name'] ?? $router->identity,
             ],
         ]);
 
         $routerDevice = $this->coordinator->ingestEvidence($routerEvidence);
 
-        // 2. Discover downstream devices via ARP / DHCP leases on the router
+        // 2. Merge duplicate observations from DHCP, ARP, neighbors, and bridge tables.
         $downstreamCount = 0;
-        $leases = $systemInfo['leases'] ?? [];
-        foreach ($leases as $lease) {
+        $observations = [];
+        foreach ([
+            'leases' => $systemInfo['leases'] ?? [],
+            'arp' => $systemInfo['arp'] ?? [],
+            'neighbors' => $systemInfo['neighbors'] ?? [],
+            'bridge_hosts' => $systemInfo['bridge_hosts'] ?? [],
+        ] as $source => $records) {
+            foreach ($records as $record) {
+                $mac = strtolower((string) ($record['mac-address'] ?? ''));
+                $ip = (string) ($record['address'] ?? '');
+                $key = $mac !== '' ? "mac:{$mac}" : ($ip !== '' ? "ip:{$ip}" : null);
+                if ($key === null) {
+                    continue;
+                }
+
+                $observations[$key] ??= [
+                    'mac-address' => $record['mac-address'] ?? null,
+                    'address' => $record['address'] ?? null,
+                    'host-name' => $record['host-name'] ?? $record['identity'] ?? null,
+                    'interface' => $record['interface'] ?? $record['on-interface'] ?? null,
+                    'source' => $source,
+                    'sources' => [],
+                ];
+                $observations[$key]['sources'][] = $source;
+                foreach (['mac-address', 'address', 'host-name', 'interface'] as $field) {
+                    if (empty($observations[$key][$field]) && !empty($record[$field])) {
+                        $observations[$key][$field] = $record[$field];
+                    }
+                }
+            }
+        }
+
+        foreach ($observations as $observation) {
             $clientEvidence = new DeviceEvidenceData($tenantId, 'dhcp', [
-                'macAddress' => $lease['mac-address'] ?? null,
-                'ipAddress' => $lease['address'] ?? null,
-                'hostname' => $lease['host-name'] ?? null,
+                'macAddress' => $observation['mac-address'],
+                'ipAddress' => $observation['address'],
+                'hostname' => $observation['host-name'],
                 'siteId' => $router->site_id,
-                'interface' => $lease['interface'] ?? null,
-                'deviceType' => 'cpe',
+                'interface' => $observation['interface'],
+                'deviceType' => in_array('leases', $observation['sources'], true) ? 'cpe' : 'unknown',
                 'confidenceContribution' => 15.0,
                 'rawMetadata' => [
                     'upstream_router_id' => $routerDevice->id,
-                    'lease_time' => $lease['expires-after'] ?? null,
+                    'lease_time' => $observation['expires-after'] ?? null,
+                    'observed_via' => array_values(array_unique($observation['sources'])),
                 ],
             ]);
 

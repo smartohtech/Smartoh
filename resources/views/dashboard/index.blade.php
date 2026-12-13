@@ -54,10 +54,6 @@
                 <div class="w-11 h-11 rounded-lg flex items-center justify-center bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
                 </div>
-                <span class="flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-0.5 rounded-full">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" /></svg>
-                    <span>+12.4%</span>
-                </span>
             </div>
             <p class="text-2xl font-bold text-slate-900 dark:text-white mt-4">{{ $totalClients }}</p>
             <p class="text-slate-500 dark:text-slate-400 mt-1 text-sm font-medium">Subscribers &amp; Clients</p>
@@ -246,7 +242,11 @@
                 </div>
             </div>
             <div class="h-64 relative">
-                <canvas id="paymentRevenueChart"></canvas>
+                @if($totalRevenue > 0)
+                    <canvas id="paymentRevenueChart"></canvas>
+                @else
+                    <div class="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400">No completed payment data is available.</div>
+                @endif
             </div>
         </div>
 
@@ -255,14 +255,14 @@
             <div class="flex items-center justify-between mb-4">
                 <div>
                     <h3 class="font-bold text-slate-900 dark:text-white text-sm">SMS &amp; Alert Delivery</h3>
-                    <p class="text-xs text-slate-500 dark:text-slate-400">Weekly SMS sent by type (Notifications, Vouchers, Reminders)</p>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">Delivery metrics from recorded message activity</p>
                 </div>
                 <div class="flex items-center space-x-2 text-xs text-blue-600 dark:text-blue-400 font-medium">
-                    <span>99.8% Delivered</span>
+                    <span>Unavailable</span>
                 </div>
             </div>
-            <div class="h-64 relative">
-                <canvas id="smsUsageChart"></canvas>
+            <div class="h-64 flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400">
+                Message delivery history is not available in the current data sources.
             </div>
         </div>
 
@@ -286,9 +286,8 @@
                 </div>
                 <div class="text-right">
                     <p class="text-[11px] text-slate-400">vs Last Month</p>
-                    <p class="text-base font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                        <span>14.8%</span>
+                    <p class="text-base font-bold {{ $monthlyRevenueChange === null ? 'text-slate-500' : ($monthlyRevenueChange >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400') }}">
+                        {{ $monthlyRevenueChange === null ? 'No prior data' : sprintf('%+.1f%%', $monthlyRevenueChange) }}
                     </p>
                 </div>
             </div>
@@ -306,15 +305,12 @@
                         </div>
                         <span class="text-sm font-semibold text-slate-800 dark:text-slate-200">Safaricom M-Pesa</span>
                     </div>
-                    <span class="flex items-center gap-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                        <span>16.2%</span>
-                    </span>
+                    <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">{{ $mpesaShare }}% share</span>
                 </div>
                 <p class="text-xl font-bold text-slate-900 dark:text-white mt-3 font-mono">KES {{ number_format($mpesaTotal, 2) }}</p>
                 <div class="flex items-center justify-between mt-1 text-xs text-slate-500 dark:text-slate-400">
                     <span>{{ $mpesaShare }}% of total revenue</span>
-                    <span class="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">Primary Channel</span>
+                    <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400">Completed payments</span>
                 </div>
             </div>
 
@@ -327,15 +323,12 @@
                         </div>
                         <span class="text-sm font-semibold text-slate-800 dark:text-slate-200">Visa / Mastercard</span>
                     </div>
-                    <span class="flex items-center gap-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                        <span>8.1%</span>
-                    </span>
+                    <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">{{ $cardShare }}% share</span>
                 </div>
                 <p class="text-xl font-bold text-slate-900 dark:text-white mt-3 font-mono">KES {{ number_format($cardTotal, 2) }}</p>
                 <div class="flex items-center justify-between mt-1 text-xs text-slate-500 dark:text-slate-400">
                     <span>{{ $cardShare }}% of total revenue</span>
-                    <span class="text-[11px] font-mono text-blue-600 dark:text-blue-400">Online Gateway</span>
+                    <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400">Completed payments</span>
                 </div>
             </div>
 
@@ -348,15 +341,12 @@
                         </div>
                         <span class="text-sm font-semibold text-slate-800 dark:text-slate-200">Cash &amp; Bank Till</span>
                     </div>
-                    <span class="flex items-center gap-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                        <span>3.5%</span>
-                    </span>
+                    <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">{{ $cashShare }}% share</span>
                 </div>
                 <p class="text-xl font-bold text-slate-900 dark:text-white mt-3 font-mono">KES {{ number_format($cashTotal, 2) }}</p>
                 <div class="flex items-center justify-between mt-1 text-xs text-slate-500 dark:text-slate-400">
                     <span>{{ $cashShare }}% of total revenue</span>
-                    <span class="text-[11px] font-mono text-amber-500">Manual Recon</span>
+                    <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400">Other methods</span>
                 </div>
             </div>
 
@@ -424,15 +414,12 @@
             <div class="flex items-center justify-between mb-4">
                 <div>
                     <h3 class="font-bold text-slate-900 dark:text-white text-sm">Real-time Bandwidth Throughput</h3>
-                    <p class="text-xs text-slate-500 dark:text-slate-400">Aggregate network throughput (Mbps) from MikroTik queue trees</p>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">Live interface telemetry is shown in NOC when available.</p>
                 </div>
-                <div class="flex items-center gap-4 text-xs font-mono font-medium">
-                    <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span><span class="text-slate-700 dark:text-slate-300">Download</span></span>
-                    <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span><span class="text-slate-700 dark:text-slate-300">Upload</span></span>
-                </div>
+                <a href="{{ route('noc.index') }}" class="text-xs text-blue-600 dark:text-blue-400 font-medium">Open NOC</a>
             </div>
-            <div class="h-60 relative">
-                <canvas id="realtimeThroughputChart"></canvas>
+            <div class="h-60 flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400">
+                Live bandwidth data is unavailable on this overview.
             </div>
         </div>
 
@@ -470,7 +457,7 @@
 
             <div class="pt-3 border-t border-slate-100 dark:border-slate-800 mt-3 text-[11px] text-slate-400 flex items-center justify-between font-mono">
                 <span>{{ $onlineDevices }}/{{ $totalDevices }} Devices Online</span>
-                <span class="text-emerald-600 dark:text-emerald-400">RouterOS v7 Synced</span>
+                <span>Device inventory</span>
             </div>
         </div>
 
@@ -548,7 +535,7 @@
                     </div>
                 </div>
                 @empty
-                <div class="py-6 text-center text-slate-400 text-xs">No active network incidents. All POP links healthy.</div>
+                <div class="py-6 text-center text-slate-400 text-xs">No active incidents are recorded.</div>
                 @endforelse
             </div>
         </div>
@@ -570,23 +557,23 @@ document.addEventListener('DOMContentLoaded', function () {
         new Chart(payCtx, {
             type: 'bar',
             data: {
-                labels: ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'],
+                labels: @json($monthlyRevenueLabels),
                 datasets: [
                     {
                         label: 'M-Pesa',
-                        data: [120000, 145000, 160000, 172000, 180000, 195000],
+                        data: @json($monthlyRevenueSeries['mpesa']),
                         backgroundColor: '#16a34a',
                         borderRadius: 4
                     },
                     {
                         label: 'Card',
-                        data: [30000, 35000, 38000, 41000, 40000, 45000],
+                        data: @json($monthlyRevenueSeries['card']),
                         backgroundColor: '#1565C0',
                         borderRadius: 4
                     },
                     {
                         label: 'Cash',
-                        data: [12000, 15000, 14000, 16000, 15000, 18000],
+                        data: @json($monthlyRevenueSeries['cash']),
                         backgroundColor: '#f59e0b',
                         borderRadius: 4
                     }
@@ -606,45 +593,17 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // 2. SMS Usage Bar Chart
-    const smsCtx = document.getElementById('smsUsageChart')?.getContext('2d');
-    if (smsCtx) {
-        new Chart(smsCtx, {
-            type: 'bar',
-            data: {
-                labels: ['W1', 'W2', 'W3', 'W4'],
-                datasets: [
-                    { label: 'Notifications', data: [1200, 1450, 1300, 1600], backgroundColor: '#1565C0', borderRadius: 4 },
-                    { label: 'Vouchers', data: [600, 800, 750, 920], backgroundColor: '#8b5cf6', borderRadius: 4 },
-                    { label: 'Reminders', data: [400, 550, 500, 680], backgroundColor: '#38bdf8', borderRadius: 4 },
-                    { label: 'Alerts', data: [120, 90, 80, 110], backgroundColor: '#ef4444', borderRadius: 4 }
-                ]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    x: { grid: { display: false }, ticks: { color: textColor, font: { size: 11 } } },
-                    y: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 11 } } }
-                },
-                plugins: {
-                    legend: { position: 'bottom', labels: { boxWidth: 10, color: textColor, font: { size: 10 } } }
-                }
-            }
-        });
-    }
-
     // 3. Stacked Area Revenue Chart (Gradients)
     const areaCtx = document.getElementById('stackedAreaRevenueChart')?.getContext('2d');
     if (areaCtx) {
         new Chart(areaCtx, {
             type: 'line',
             data: {
-                labels: ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'],
+                labels: @json($monthlyRevenueLabels),
                 datasets: [
                     {
                         label: 'M-Pesa',
-                        data: [120000, 145000, 160000, 172000, 180000, 195000],
+                        data: @json($monthlyRevenueSeries['mpesa']),
                         borderColor: '#16a34a',
                         backgroundColor: 'rgba(22, 163, 74, 0.15)',
                         fill: true,
@@ -652,7 +611,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     },
                     {
                         label: 'Card',
-                        data: [30000, 35000, 38000, 41000, 40000, 45000],
+                        data: @json($monthlyRevenueSeries['card']),
                         borderColor: '#1565C0',
                         backgroundColor: 'rgba(21, 101, 192, 0.12)',
                         fill: true,
@@ -660,7 +619,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     },
                     {
                         label: 'Cash',
-                        data: [12000, 15000, 14000, 16000, 15000, 18000],
+                        data: @json($monthlyRevenueSeries['cash']),
                         borderColor: '#f59e0b',
                         backgroundColor: 'rgba(245, 158, 11, 0.1)',
                         fill: true,
@@ -707,45 +666,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // 5. Real-time Throughput Chart
-    const tpCtx = document.getElementById('realtimeThroughputChart')?.getContext('2d');
-    if (tpCtx) {
-        new Chart(tpCtx, {
-            type: 'line',
-            data: {
-                labels: ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00'],
-                datasets: [
-                    {
-                        label: 'Download (Mbps)',
-                        data: [420, 310, 580, 1420, 1850, 1920, 2450, 2180],
-                        borderColor: '#1565C0',
-                        backgroundColor: 'rgba(21, 101, 192, 0.15)',
-                        fill: true,
-                        tension: 0.4
-                    },
-                    {
-                        label: 'Upload (Mbps)',
-                        data: [150, 110, 230, 680, 890, 940, 1120, 980],
-                        borderColor: '#38bdf8',
-                        backgroundColor: 'rgba(56, 189, 248, 0.1)',
-                        fill: true,
-                        tension: 0.4
-                    }
-                ]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    x: { grid: { display: false }, ticks: { color: textColor, font: { size: 11 } } },
-                    y: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 11 } } }
-                },
-                plugins: {
-                    legend: { display: false }
-                }
-            }
-        });
-    }
 });
 </script>
 @endsection

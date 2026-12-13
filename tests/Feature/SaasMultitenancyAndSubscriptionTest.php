@@ -151,6 +151,7 @@ class SaasMultitenancyAndSubscriptionTest extends TestCase
             'country'              => 'Kenya',
             'saas_plan_id'         => $this->plan->id,
             'saas_plan_version_id' => $this->plan->currentVersion?->id,
+            'admin_temp_password'  => bcrypt('Temporary-Setup-Password!2026'),
             'status'               => 'pending_approval',
         ]);
 
@@ -220,7 +221,7 @@ class SaasMultitenancyAndSubscriptionTest extends TestCase
         // Accessing subscription view itself is allowed
         $subResponse = $this->actingAs($this->ispAdmin)->get(route('billing.subscription'));
         $subResponse->assertStatus(200);
-        $subResponse->assertSee('SaaS Platform Subscription');
+        $subResponse->assertSee('Renew Current Subscription');
     }
 
     /**

@@ -31,7 +31,7 @@ class KenyaGisMapFeatureTest extends TestCase
         $this->tenantA = Tenant::create([
             'name' => 'Savannah Fiber Kenya Ltd',
             'subdomain' => 'savannah-ke',
-            'plan_tier' => 'growth',
+            'plan_tier' => 'pro',
             'status' => 'active',
         ]);
 

@@ -19,6 +19,9 @@ $app = Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             TenantResolutionMiddleware::class,
         ]);
+        $middleware->validateCsrfTokens(except: [
+            'cwmp/inform',
+        ]);
 
         $middleware->alias([
             'role'                 => CheckRoleMiddleware::class,

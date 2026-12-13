@@ -93,6 +93,7 @@ class GisController extends Controller
 
         // Platform-level summary for Super Admin when no support tenant session is active
         $platformSummary = [];
+        $demoAssetsEnabled = false;
         if ($context['mode'] === 'platform_overview') {
             $platformSummary = [
                 'total_tenants' => Tenant::count(),
@@ -131,9 +132,11 @@ class GisController extends Controller
             $discoveredDevices = collect();
             $topologyLinks = collect();
         } else {
-            // Ensure demo tenant has complete representative Kenyan asset types without overwriting existing data
-            $this->ensureRepresentativeKenyaAssetsForDemoTenant($activeTenantId);
-            $this->backfillMissingCountyTagsForTenant($activeTenantId);
+            if (app()->environment(['local', 'testing'])) {
+                $this->ensureRepresentativeKenyaAssetsForDemoTenant($activeTenantId);
+                $this->backfillMissingCountyTagsForTenant($activeTenantId);
+                $demoAssetsEnabled = true;
+            }
 
             $infraQuery = FiberInfrastructure::withoutGlobalScopes()
                 ->where('tenant_id', $activeTenantId);
@@ -259,7 +262,8 @@ class GisController extends Controller
             'context',
             'tenants',
             'activeTenant',
-            'platformSummary'
+            'platformSummary',
+            'demoAssetsEnabled'
         ));
     }
 

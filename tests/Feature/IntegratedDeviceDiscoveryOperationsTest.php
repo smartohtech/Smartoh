@@ -407,13 +407,30 @@ class IntegratedDeviceDiscoveryOperationsTest extends TestCase
         // Trigger TR-069 CWMP Inform -> automatically populates shared central Device Registry
         $acs = app(AcsService::class);
         $xml = '<Inform><Manufacturer>Huawei</Manufacturer><ProductClass>HG8145H</ProductClass><SerialNumber>HWTC-ACS-9001</SerialNumber><OUI>00259E</OUI></Inform>';
-        $acs->handleInform($xml, $this->tenantA->id);
+        \App\Models\ClientRouter::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenantA->id,
+            'serial_number' => 'HWTC-ACS-9001',
+            'cwmp_username' => 'acs-integration-user',
+            'cwmp_password_encrypted' => encrypt('acs-integration-password'),
+        ]);
+        $inform = $acs->handleInform($xml, $this->tenantA->id);
+        $this->assertArrayNotHasKey('error', $inform);
 
         $this->assertDatabaseHas('devices', [
             'tenant_id'     => $this->tenantA->id,
             'serial_number' => 'HWTC-ACS-9001',
             'manufacturer'  => 'Huawei',
         ]);
+        $clientRouter = \App\Models\ClientRouter::withoutGlobalScopes()
+            ->where('tenant_id', $this->tenantA->id)
+            ->where('serial_number', 'HWTC-ACS-9001')
+            ->firstOrFail();
+        $this->assertNull($clientRouter->optical_power_rx);
+        $this->assertNull($clientRouter->optical_power_tx);
+        $this->assertNull($clientRouter->software_version);
+
+        $crossTenantInform = $acs->handleInform($xml, $this->tenantB->id);
+        $this->assertArrayHasKey('error', $crossTenantInform);
 
         $centralDevice = Device::withoutGlobalScopes()
             ->where('tenant_id', $this->tenantA->id)

@@ -12,6 +12,7 @@ use App\Services\TR069\AcsService;
 use App\Services\UDIE\CapabilityEngine;
 use App\Services\UDIE\DeviceIntelligenceService;
 use App\Services\WireGuard\WireGuardService;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 
 class UniversalCpeController extends Controller
@@ -76,6 +77,9 @@ class UniversalCpeController extends Controller
     public function testOptical(ONTDevice $ont, OltService $oltService)
     {
         $res = $oltService->readOpticalPower($ont);
+        if ($res['status'] === 'unavailable') {
+            return back()->with('error', "No stored optical RX reading is available for ONT {$ont->serial_number}.");
+        }
         return back()->with('success', "Optical RX Power for ONT {$ont->serial_number}: {$res['rx_power']} (Status: {$res['status']})");
     }
 
@@ -106,9 +110,48 @@ class UniversalCpeController extends Controller
 
     public function handleCwmpInform(Request $request, AcsService $acs)
     {
-        $xml = $request->getContent();
-        $res = $acs->handleInform($xml, app()->bound('current_tenant_id') ? app('current_tenant_id') : 1);
+        if (!$request->isSecure()) {
+            return response('CWMP Inform requires HTTPS.', 426);
+        }
 
-        return response($res['soap_response'], 200, ['Content-Type' => 'text/xml']);
+        $xml = $request->getContent();
+        preg_match('/<(?:[\w.-]+:)?SerialNumber\b[^>]*>(.*?)<\/(?:[\w.-]+:)?SerialNumber\s*>/is', $xml, $matches);
+        $serial = isset($matches[1]) ? trim(html_entity_decode(strip_tags($matches[1]), ENT_QUOTES | ENT_XML1, 'UTF-8')) : '';
+        $username = $request->getUser();
+        $password = $request->getPassword();
+
+        if ($serial === '' || !is_string($username) || !is_string($password)) {
+            return response('CWMP authentication failed.', 401);
+        }
+
+        $router = ClientRouter::withoutGlobalScopes()
+            ->where('serial_number', $serial)
+            ->first();
+
+        if (
+            !$router
+            || !$router->cwmp_username
+            || !$router->cwmp_password_encrypted
+            || (app()->bound('current_tenant_id') && (int) app('current_tenant_id') !== (int) $router->tenant_id)
+        ) {
+            return response('CWMP authentication failed.', 401);
+        }
+
+        try {
+            $expectedPassword = decrypt($router->cwmp_password_encrypted);
+        } catch (DecryptException) {
+            return response('CWMP authentication failed.', 401);
+        }
+
+        if (
+            !hash_equals((string) $router->cwmp_username, $username)
+            || !hash_equals((string) $expectedPassword, $password)
+        ) {
+            return response('CWMP authentication failed.', 401);
+        }
+
+        $res = $acs->handleInform($xml, (int) $router->tenant_id);
+
+        return response($res['soap_response'], isset($res['error']) ? 400 : 200, ['Content-Type' => 'text/xml']);
     }
 }

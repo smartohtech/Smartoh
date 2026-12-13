@@ -68,7 +68,7 @@ class PaymentGateway extends Model
                 $masked[$key] = $val;
                 continue;
             }
-            if (in_array($key, ['consumer_secret', 'passkey', 'client_secret', 'api_secret', 'webhook_secret'], true)) {
+            if (in_array($key, ['consumer_secret', 'passkey', 'client_secret', 'api_secret', 'webhook_secret', 'webhook_id'], true)) {
                 $masked[$key] = strlen($val) > 6
                     ? substr($val, 0, 3) . str_repeat('*', max(4, strlen($val) - 6)) . substr($val, -3)
                     : '********';

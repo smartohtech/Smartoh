@@ -6,7 +6,7 @@ use App\Models\DiscoveryJob;
 use App\Models\MikroTikDevice;
 use App\Models\OLTDevice;
 use App\Services\UDIE\Collectors\MikroTikCollector;
-use App\Services\UDIE\Collectors\OltCollector;
+use App\Services\MikroTik\MikroTikService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -22,7 +22,10 @@ class RunDeviceDiscoveryJob implements ShouldQueue
         public int $discoveryJobId
     ) {}
 
-    public function handle(MikroTikCollector $mikrotikCollector, OltCollector $oltCollector): void
+    public function handle(
+        MikroTikCollector $mikrotikCollector,
+        MikroTikService $mikroTikService
+    ): void
     {
         $job = DiscoveryJob::find($this->discoveryJobId);
         if (!$job) return;
@@ -37,58 +40,64 @@ class RunDeviceDiscoveryJob implements ShouldQueue
             $identifiedCount = 0;
             $tenantId = $job->tenant_id;
 
-            // 1. Discover via MikroTik Routers
-            $routers = MikroTikDevice::where('tenant_id', $tenantId)->get();
-            foreach ($routers as $r) {
-                // Mock active leases for simulation if not live
-                $leases = [
-                    ['address' => '192.168.88.245', 'mac-address' => '48:8D:36:1A:2B:3C', 'host-name' => 'RB4011-Edge', 'interface' => 'ether2'],
-                    ['address' => '192.168.88.246', 'mac-address' => '50:D4:F7:99:88:77', 'host-name' => 'Archer_C6', 'interface' => 'ether3'],
-                ];
-                $res = $mikrotikCollector->collectFromRouter($r, [
-                    'model' => $r->model ?: 'CCR2004-16G-2S+',
-                    'version' => $r->routeros_version ?: 'v7.16',
-                    'leases' => $leases,
+            if (!app()->environment(['local', 'testing']) && !config('services.mikrotik.live_readonly_enabled')) {
+                $message = 'Live RouterOS discovery is disabled pending management-network validation. No demonstration inventory was generated.';
+                $job->update([
+                    'status' => 'failed',
+                    'completed_at' => now(),
+                    'error_message' => $message,
                 ]);
-                $discoveredCount += (1 + ($res['downstream_discovered'] ?? 0));
-                $identifiedCount += (1 + ($res['downstream_discovered'] ?? 0));
+                Log::warning("UDIE Discovery Job #{$job->id} was not run: {$message}");
+
+                return;
             }
 
-            // 2. Discover via OLTs
+            // 1. Discover via MikroTik routers. Production snapshots are read-only and bounded.
+            $routers = MikroTikDevice::where('tenant_id', $tenantId)->get();
+            $errors = [];
+            foreach ($routers as $r) {
+                try {
+                    $snapshot = app()->environment(['local', 'testing'])
+                        ? [
+                            'model' => $r->model,
+                            'version' => $r->routeros_version,
+                            'leases' => [
+                                ['address' => '192.168.88.245', 'mac-address' => '48:8D:36:1A:2B:3C', 'host-name' => 'RB4011-Edge', 'interface' => 'ether2'],
+                                ['address' => '192.168.88.246', 'mac-address' => '50:D4:F7:99:88:77', 'host-name' => 'Archer_C6', 'interface' => 'ether3'],
+                            ],
+                        ]
+                        : $mikroTikService->collectReadOnlySnapshot($r);
+
+                    $res = $mikrotikCollector->collectFromRouter($r, $snapshot);
+                    $discoveredCount += 1 + ($res['downstream_discovered'] ?? 0);
+                    $identifiedCount += 1 + ($res['downstream_discovered'] ?? 0);
+                } catch (\Throwable $exception) {
+                    $errors[] = "{$r->name}: RouterOS read-only discovery failed.";
+                    Log::warning('UDIE RouterOS discovery failed.', [
+                        'tenant_id' => $tenantId,
+                        'router_id' => $r->id,
+                        'exception' => $exception::class,
+                    ]);
+                }
+            }
+
+            // No vendor protocol has been verified for OLT collection; never ingest generated ONUs.
             $olts = OLTDevice::where('tenant_id', $tenantId)->get();
-            foreach ($olts as $olt) {
-                $onus = [
-                    [
-                        'serial_number' => '48575443' . rand(10000000, 99999999),
-                        'mac_address' => '00:25:9E:' . strtoupper(substr(md5(rand()), 0, 2)) . ':' . strtoupper(substr(md5(rand()), 0, 2)) . ':' . strtoupper(substr(md5(rand()), 0, 2)),
-                        'manufacturer' => 'Huawei',
-                        'model' => 'HG8145H',
-                        'pon_port' => '1/1/1',
-                        'onu_slot' => 1,
-                        'wan_mode' => 'bridge',
-                        'vlan_id' => 100,
-                        'downstream_router' => [
-                            'mac_address' => '48:8D:36:' . strtoupper(substr(md5(rand()), 0, 2)) . ':' . strtoupper(substr(md5(rand()), 0, 2)) . ':' . strtoupper(substr(md5(rand()), 0, 2)),
-                            'ip_address' => '192.168.10.45',
-                            'manufacturer' => 'MikroTik',
-                            'model' => 'RB4011iGS+5HacQ2HnD-IN',
-                            'hostname' => 'Customer-Downstream-RB4011',
-                        ],
-                    ],
-                ];
-                $res = $oltCollector->syncFromOlt($olt, $onus);
-                $discoveredCount += (1 + ($res['onts_synced'] ?? 0) * 2);
-                $identifiedCount += (1 + ($res['onts_synced'] ?? 0) * 2);
+            if ($olts->isNotEmpty()) {
+                $errors[] = "{$olts->count()} OLT device(s) skipped: no verified vendor read-only collector is configured.";
             }
 
+            $status = $discoveredCount > 0 || ($routers->isEmpty() && $olts->isEmpty()) ? 'completed' : 'failed';
+            $message = $errors === [] ? null : implode(' ', $errors);
             $job->update([
-                'status' => 'completed',
+                'status' => $status,
                 'completed_at' => now(),
                 'devices_discovered_count' => $discoveredCount,
                 'devices_identified_count' => $identifiedCount,
+                'error_message' => $message,
             ]);
 
-            Log::info("UDIE Discovery Job #{$job->id} finished: {$discoveredCount} discovered.");
+            Log::info("UDIE Discovery Job #{$job->id} finished with status {$status}: {$discoveredCount} discovered.");
         } catch (\Throwable $e) {
             $job->update([
                 'status' => 'failed',

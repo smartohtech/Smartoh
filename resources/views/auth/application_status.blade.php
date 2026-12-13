@@ -2,7 +2,7 @@
 <html lang="en" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Application Status - Smartoh Technologies</title>
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])

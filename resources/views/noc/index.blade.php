@@ -3,73 +3,108 @@
 @section('content')
 <script>
 function nocDashboard() {
-    return { 
+    let chartInstance = null;
+    let pollingTimer = null;
+    let requestController = null;
+    let requestTimeout = null;
+    let consecutiveFailures = 0;
+    let destroyed = false;
+    const pollIntervalMs = {{ max(1000, (int) config('services.noc_telemetry.poll_interval_ms', 15000)) }};
+
+    const state = {
         incidentModal: false, 
         capacityModal: false,
         newCapacityMbps: {{ (int) ($capacityMetrics['total_capacity_mbps'] ?? 0) }},
         autoRefresh: true,
-        pollingInterval: null,
         isRefreshing: false,
         isBursting: false,
+        pollIntervalMs,
         contentionMultiplier: 4,
         aiQuery: '', 
         aiResponse: '', 
         aiLoading: false,
         metrics: @json($capacityMetrics),
-        chartInstance: null,
 
         init() {
+            document.addEventListener('visibilitychange', handleVisibilityChange);
+            window.addEventListener('pagehide', handlePageHide, { once: true });
             this.$nextTick(() => {
                 this.initThroughputChart();
-                this.startPolling();
+                this.schedulePoll(0);
             });
         },
 
-        startPolling() {
-            if (this.pollingInterval) clearInterval(this.pollingInterval);
-            this.pollingInterval = setInterval(() => {
-                if (this.autoRefresh && !this.isBursting) {
-                    this.pollTelemetry();
-                }
-            }, 3000);
+        schedulePoll(delay = pollIntervalMs) {
+            if (pollingTimer) {
+                clearTimeout(pollingTimer);
+                pollingTimer = null;
+            }
+            if (!this.autoRefresh || this.isBursting || document.hidden || destroyed) return;
+            pollingTimer = setTimeout(() => {
+                pollingTimer = null;
+                this.pollTelemetry();
+            }, delay);
         },
 
         stopPolling() {
-            if (this.pollingInterval) {
-                clearInterval(this.pollingInterval);
-                this.pollingInterval = null;
-            }
+            if (pollingTimer) clearTimeout(pollingTimer);
+            pollingTimer = null;
+            requestController?.abort();
         },
 
         toggleAutoRefresh() {
             this.autoRefresh = !this.autoRefresh;
             if (this.autoRefresh) {
-                this.startPolling();
+                this.schedulePoll(0);
             } else {
                 this.stopPolling();
             }
         },
 
         pollTelemetry() {
+            if (requestController || document.hidden || destroyed) return;
+            if (pollingTimer) clearTimeout(pollingTimer);
+            pollingTimer = null;
+
+            const controller = new AbortController();
+            requestController = controller;
             this.isRefreshing = true;
-            fetch('{{ route('noc.capacity.telemetry') }}')
-                .then(res => res.json())
+            requestTimeout = setTimeout(() => controller.abort(), 10000);
+
+            fetch('{{ route('noc.capacity.telemetry') }}', { signal: controller.signal })
+                .then(res => {
+                    if (!res.ok) throw new Error(`Telemetry request failed (${res.status})`);
+                    return res.json();
+                })
                 .then(data => {
-                    if (data.success && data.metrics) {
-                        this.metrics = data.metrics;
-                        this.updateChart(data.metrics);
-                    }
-                    this.isRefreshing = false;
+                    if (!data.success || !data.metrics) throw new Error('Telemetry response did not contain metrics');
+                    this.metrics = data.metrics;
+                    this.updateChart(data.metrics);
+                    consecutiveFailures = 0;
                 })
                 .catch(err => {
-                    console.error('Error polling capacity telemetry:', err);
+                    consecutiveFailures++;
+                    if (err.name === 'AbortError') {
+                        console.warn('Telemetry request timed out or was cancelled.');
+                    } else {
+                        console.error('Error polling capacity telemetry:', err);
+                    }
+                })
+                .finally(() => {
+                    clearTimeout(requestTimeout);
+                    requestTimeout = null;
+                    if (requestController === controller) requestController = null;
                     this.isRefreshing = false;
+
+                    const backoff = Math.min(pollIntervalMs * (2 ** Math.min(consecutiveFailures, 4)), 240000);
+                    this.schedulePoll(consecutiveFailures ? backoff : pollIntervalMs);
                 });
         },
 
         simulatePeakBurst() {
             this.isBursting = !this.isBursting;
             if (this.isBursting) {
+                this.stopPolling();
                 // Simulate peak evening load surge (+45% traffic pull)
                 const surgeFactor = 1.48;
                 this.metrics.pulled_rx_mbps = Math.round(this.metrics.pulled_rx_mbps * surgeFactor * 10) / 10;
@@ -83,14 +118,15 @@ function nocDashboard() {
                 // Add surge point to chart history
                 const now = new Date();
                 const timeStr = now.toTimeString().split(' ')[0];
-                if (this.chartInstance) {
-                    this.chartInstance.data.labels.push(timeStr);
-                    this.chartInstance.data.labels.shift();
-                    this.chartInstance.data.datasets[0].data.push(this.metrics.pulled_rx_mbps);
-                    this.chartInstance.data.datasets[0].data.shift();
-                    this.chartInstance.data.datasets[1].data.push(this.metrics.pulled_tx_mbps);
-                    this.chartInstance.data.datasets[1].data.shift();
-                    this.chartInstance.update();
+                if (chartInstance) {
+                    chartInstance.data.labels.push(timeStr);
+                    chartInstance.data.datasets[0].data.push(this.metrics.pulled_rx_mbps);
+                    chartInstance.data.datasets[1].data.push(this.metrics.pulled_tx_mbps);
+                    chartInstance.data.labels = chartInstance.data.labels.slice(-20);
+                    chartInstance.data.datasets.forEach(dataset => {
+                        dataset.data = dataset.data.slice(-20);
+                    });
+                    chartInstance.update('none');
                 }
             } else {
                 this.pollTelemetry();
@@ -104,15 +140,19 @@ function nocDashboard() {
         },
 
         initThroughputChart() {
+            if (chartInstance) chartInstance.destroy();
             const ctx = document.getElementById('nocLiveThroughputChart')?.getContext('2d');
             if (!ctx) return;
             
-            const history = this.metrics.live_history || [];
+            const history = (this.metrics.live_history || []).slice(-20);
             const labels = history.map(h => h.time);
             const rxData = history.map(h => h.rx);
             const txData = history.map(h => h.tx);
 
-            this.chartInstance = new Chart(ctx, {
+            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const compactViewport = window.matchMedia('(max-width: 640px)').matches;
+
+            chartInstance = new Chart(ctx, {
                 type: 'line',
                 data: {
                     labels: labels,
@@ -146,7 +186,7 @@ function nocDashboard() {
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
-                    animation: { duration: 300 },
+                    animation: { duration: reduceMotion || compactViewport ? 0 : 300 },
                     interaction: {
                         mode: 'index',
                         intersect: false,
@@ -191,14 +231,32 @@ function nocDashboard() {
         },
 
         updateChart(metrics) {
-            if (!this.chartInstance) return;
-            const history = metrics.live_history || [];
-            if (history.length === 0) return;
+            if (!chartInstance) return;
+            const history = (metrics.live_history || []).slice(-20);
+            if (!metrics.telemetry_available || history.length === 0) {
+                chartInstance.data.labels = [];
+                chartInstance.data.datasets.forEach(dataset => {
+                    dataset.data = [];
+                });
+                chartInstance.update('none');
+                return;
+            }
 
-            this.chartInstance.data.labels = history.map(h => h.time);
-            this.chartInstance.data.datasets[0].data = history.map(h => h.rx);
-            this.chartInstance.data.datasets[1].data = history.map(h => h.tx);
-            this.chartInstance.update('none');
+            const latest = history[history.length - 1];
+            const labels = chartInstance.data.labels;
+            if (labels[labels.length - 1] === latest.time) {
+                chartInstance.data.datasets[0].data[labels.length - 1] = latest.rx;
+                chartInstance.data.datasets[1].data[labels.length - 1] = latest.tx;
+            } else {
+                labels.push(latest.time);
+                chartInstance.data.datasets[0].data.push(latest.rx);
+                chartInstance.data.datasets[1].data.push(latest.tx);
+            }
+            chartInstance.data.labels = labels.slice(-20);
+            chartInstance.data.datasets.forEach(dataset => {
+                dataset.data = dataset.data.slice(-20);
+            });
+            chartInstance.update('none');
         },
 
         askAiQuick(promptText) {
@@ -214,8 +272,33 @@ function nocDashboard() {
         submitAiQuery() {
             if (!this.aiQuery.trim()) return;
             this.askAiQuick(this.aiQuery);
+        },
+
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            this.stopPolling();
+            clearTimeout(requestTimeout);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('pagehide', handlePageHide);
+            chartInstance?.destroy();
+            chartInstance = null;
         }
     };
+
+    function handleVisibilityChange() {
+        if (document.hidden) {
+            state.stopPolling();
+        } else if (state.autoRefresh) {
+            state.schedulePoll(0);
+        }
+    }
+
+    function handlePageHide() {
+        state.destroy();
+    }
+
+    return state;
 }
 </script>
 
@@ -237,11 +320,13 @@ function nocDashboard() {
         </div>
 
         <div class="flex items-center space-x-2.5 self-start sm:self-auto flex-wrap gap-y-2">
-            <!-- Peak Burst Simulator Toggle -->
+            @if(app()->environment(['local', 'testing']))
+            <!-- Local-only telemetry demonstration -->
             <button @click="simulatePeakBurst()" class="px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition border shadow-sm" :class="isBursting ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40 shadow-amber-500/20 animate-pulse' : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-amber-50 dark:hover:bg-slate-700 hover:border-amber-400 dark:hover:border-amber-500/50'">
                 <svg class="w-4 h-4 text-amber-600 dark:text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-                <span x-text="isBursting ? 'Peak Surge Active (+48%)' : 'Simulate Peak Surge'"></span>
+                <span x-text="isBursting ? 'Demo Surge Active (+48%)' : 'Local Demo: Simulate Surge'"></span>
             </button>
+            @endif
 
             <!-- Configure Contracted Capacity -->
             <button @click="capacityModal = true" class="px-3.5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-bold rounded-xl flex items-center space-x-2 transition shadow-sm">
@@ -281,7 +366,8 @@ function nocDashboard() {
                 <!-- Polling Status -->
                 <div class="flex items-center space-x-1.5 font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                     <span class="w-2 h-2 rounded-full" :class="autoRefresh ? 'bg-cyan-500 animate-ping' : 'bg-slate-400'"></span>
-                    <span x-text="autoRefresh ? 'Live Pulse (3s)' : 'Paused'">Live Pulse (3s)</span>
+                    <span x-text="autoRefresh ? `Live Pulse (${Math.round(pollIntervalMs / 1000)}s)` : 'Paused'">Live Pulse (15s)</span>
+                    <span class="text-slate-500" x-text="metrics.telemetry_source === 'simulation' ? 'Local demo data' : (metrics.telemetry_available ? 'Device telemetry' : 'Telemetry unavailable')">Telemetry unavailable</span>
                     <span class="text-slate-400">•</span>
                     <span>Last Synced: <strong x-text="metrics.last_sync_human" class="text-slate-900 dark:text-white font-mono">{{ $capacityMetrics['last_sync_human'] }}</strong></span>
                 </div>
@@ -425,7 +511,7 @@ function nocDashboard() {
                             <span>Live WAN Bandwidth Pulled vs. Capacity Ceiling</span>
                             <span class="w-2 h-2 rounded-full bg-cyan-500 animate-pulse"></span>
                         </h3>
-                        <p class="text-xs font-medium text-slate-600 dark:text-slate-300">Dynamic oscilloscope stream sampling aggregate inbound Rx and outbound Tx traffic every 3s.</p>
+                        <p class="text-xs font-medium text-slate-600 dark:text-slate-300">WAN throughput sampled on the configured auto-sync interval.</p>
                     </div>
                     <div class="flex items-center space-x-2 text-[11px] font-mono">
                         <span class="px-2.5 py-1 bg-slate-100 dark:bg-slate-950 rounded-lg text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 font-semibold">
@@ -440,6 +526,9 @@ function nocDashboard() {
                 <!-- Chart Canvas Container -->
                 <div class="h-64 sm:h-72 w-full relative">
                     <canvas id="nocLiveThroughputChart"></canvas>
+                    <div x-show="!metrics.telemetry_available" class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No router interface telemetry is available.
+                    </div>
                 </div>
 
                 <!-- Tri-Color Stacked Bandwidth Distribution Strip -->

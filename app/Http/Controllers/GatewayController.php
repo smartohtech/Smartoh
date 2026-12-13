@@ -234,6 +234,8 @@ class GatewayController extends Controller
             'consumer_key'         => 'required|string',
             'consumer_secret'      => 'required|string',
             'passkey'              => 'nullable|string',
+            'webhook_id'           => 'nullable|string|max:255',
+            'merchant_id'          => 'nullable|string|max:255',
             'webhook_secret'       => 'nullable|string',
         ]);
 
@@ -272,6 +274,8 @@ class GatewayController extends Controller
                 'consumer_key'         => $validated['consumer_key'],
                 'consumer_secret'      => $validated['consumer_secret'],
                 'passkey'              => $validated['passkey'] ?? null,
+                'webhook_id'           => $validated['webhook_id'] ?? null,
+                'merchant_id'          => $validated['merchant_id'] ?? null,
             ],
             'webhook_secret'           => !empty($validated['webhook_secret']) ? $validated['webhook_secret'] : bin2hex(random_bytes(16)),
             'is_non_custodial'         => true,
@@ -431,6 +435,8 @@ class GatewayController extends Controller
             'consumer_key'        => 'nullable|string',
             'consumer_secret'     => 'nullable|string',
             'passkey'             => 'nullable|string',
+            'webhook_id'          => 'nullable|string|max:255',
+            'merchant_id'         => 'nullable|string|max:255',
             'instructions'        => 'nullable|string',
         ]);
 
@@ -455,6 +461,12 @@ class GatewayController extends Controller
         }
         if (!empty($validated['passkey'])) {
             $creds['passkey'] = $validated['passkey'];
+        }
+        if (!empty($validated['webhook_id'])) {
+            $creds['webhook_id'] = $validated['webhook_id'];
+        }
+        if (!empty($validated['merchant_id'])) {
+            $creds['merchant_id'] = $validated['merchant_id'];
         }
         if (isset($validated['instructions'])) {
             $creds['instructions'] = $validated['instructions'];

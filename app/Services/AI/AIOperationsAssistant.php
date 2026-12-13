@@ -4,7 +4,6 @@ namespace App\Services\AI;
 
 use App\Models\Client;
 use App\Models\MikroTikDevice;
-use App\Models\NOCIncident;
 use App\Models\ONTDevice;
 
 class AIOperationsAssistant
@@ -15,9 +14,23 @@ class AIOperationsAssistant
     public function scanNetworkHealth(?int $tenantId = null): array
     {
         $findings = [];
+        $tenantId = $tenantId
+            ?? (app()->bound('current_tenant_id') ? (int) app('current_tenant_id') : null)
+            ?? auth()->user()?->tenant_id;
+
+        if (!$tenantId) {
+            return [[
+                'type' => 'info',
+                'category' => 'Tenant Required',
+                'title' => 'Select a tenant before scanning network health.',
+                'recommendation' => 'No tenant telemetry was queried.',
+            ]];
+        }
 
         // Check high CPU routers
-        $highCpuRouters = MikroTikDevice::where('cpu_load', '>', 75)->get();
+        $highCpuRouters = MikroTikDevice::where('tenant_id', $tenantId)
+            ->where('cpu_load', '>', 75)
+            ->get();
         foreach ($highCpuRouters as $r) {
             $findings[] = [
                 'type' => 'critical',
@@ -28,7 +41,11 @@ class AIOperationsAssistant
         }
 
         // Check optical signal degradation on ONTs
-        $poorOpticalOnts = ONTDevice::where('rx_power_dbm', '<', -26.5)->with('client')->get();
+        $poorOpticalOnts = ONTDevice::where('tenant_id', $tenantId)
+            ->whereNotNull('rx_power_dbm')
+            ->where('rx_power_dbm', '<', -26.5)
+            ->with('client')
+            ->get();
         foreach ($poorOpticalOnts as $ont) {
             $clientName = $ont->client ? $ont->client->name : 'Unassigned';
             $findings[] = [
@@ -40,7 +57,9 @@ class AIOperationsAssistant
         }
 
         // Check high churn risk clients (repeatedly suspended or overdue)
-        $atRiskCount = Client::where('status', 'overdue')->orWhere('status', 'suspended')->count();
+        $atRiskCount = Client::where('tenant_id', $tenantId)
+            ->whereIn('status', ['overdue', 'suspended'])
+            ->count();
         if ($atRiskCount > 0) {
             $findings[] = [
                 'type' => 'info',
@@ -51,11 +70,17 @@ class AIOperationsAssistant
         }
 
         if (empty($findings)) {
+            $hasTelemetry = MikroTikDevice::where('tenant_id', $tenantId)->exists()
+                || ONTDevice::where('tenant_id', $tenantId)->whereNotNull('rx_power_dbm')->exists();
             $findings[] = [
-                'type' => 'success',
-                'category' => 'System Optimal',
-                'title' => 'All core routers, OLT optical links, and RADIUS queues operating within nominal tolerances.',
-                'recommendation' => 'No urgent operational interventions required.',
+                'type' => $hasTelemetry ? 'success' : 'info',
+                'category' => $hasTelemetry ? 'Stored Telemetry' : 'Telemetry Unavailable',
+                'title' => $hasTelemetry
+                    ? 'No stored router or optical readings exceed the configured alert thresholds.'
+                    : 'No router or optical telemetry is available for this tenant.',
+                'recommendation' => $hasTelemetry
+                    ? 'This assessment uses stored readings and does not verify current device connectivity.'
+                    : 'Connect a device and collect telemetry before relying on network health results.',
             ];
         }
 
@@ -89,6 +114,6 @@ class AIOperationsAssistant
             return "TR-069 CWMP ACS service processes device periodic informs every 300 seconds, supporting zero-touch provisioning of PPPoE WAN credentials, Wi-Fi SSIDs, and remote firmware downloads.";
         }
 
-        return "Smartoh AI Copilot is monitoring your multi-tenant ISP infrastructure. Current telemetry shows 99.98% network uptime, healthy optical power across all PON ports, and active background invoice reconciliation.";
+        return "I do not have a data-backed answer for that question. Ask about an available capacity metric, stored optical reading, or known platform workflow.";
     }
 }

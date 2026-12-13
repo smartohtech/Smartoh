@@ -112,10 +112,76 @@ class PaymentOrchestratorService
 
         // 2. Authenticate and verify webhook signature
         $signatureValid = $adapter->verifyWebhookSignature($request, $gateway);
+        $providerId = $adapter->getProviderIdentifier();
+        if ($signatureValid && $gateway && in_array($providerId, ['mpesa_daraja', 'pesapal', 'paypal'], true)) {
+            $providerReference = (string) ($parsed['checkout_request_id'] ?? '');
+            $providerStatus = $providerReference !== ''
+                ? $adapter->queryTransactionStatus($providerReference, $gateway)
+                : ['verification_status' => 'pending_verification'];
+
+            $signatureValid = ($providerStatus['verification_status'] ?? null) === 'verified';
+            if ($signatureValid) {
+                $parsed['amount'] = $providerStatus['amount'] ?? null;
+                $parsed['currency'] = $providerStatus['currency'] ?? $parsed['currency'] ?? null;
+                $parsed['account_reference'] = $providerStatus['merchant_reference']
+                    ?? $providerStatus['account_reference']
+                    ?? $parsed['account_reference']
+                    ?? null;
+                $parsed['internal_reference'] = $parsed['account_reference'];
+                $parsed['external_transaction_id'] = $providerStatus['external_transaction_id']
+                    ?? $parsed['external_transaction_id']
+                    ?? null;
+                $parsed['phone_number'] = $providerStatus['phone_number'] ?? $parsed['phone_number'] ?? null;
+
+                if ($providerId === 'mpesa_daraja') {
+                    $signatureValid = hash_equals(
+                        (string) $gateway->shortcode,
+                        (string) ($providerStatus['shortcode'] ?? '')
+                    );
+                } elseif ($providerId === 'paypal') {
+                    $signatureValid = hash_equals(
+                        trim((string) ($gateway->credentials['merchant_id'] ?? '')),
+                        (string) ($providerStatus['merchant_id'] ?? '')
+                    );
+                }
+            }
+        }
+
         $eventId = $parsed['event_id'] ?? ('EVT-' . Str::random(12));
         $idempotencyKey = "{$provider}:{$tenantId}:{$eventId}";
 
         if (!$signatureValid) {
+            if (
+                $tenantId
+                && !empty($parsed['event_id'])
+                && in_array($providerId, ['mpesa_daraja', 'pesapal', 'paypal'], true)
+            ) {
+                $safeEventId = substr((string) $eventId, 0, 120);
+                $pendingKey = "{$providerId}:{$tenantId}:{$safeEventId}";
+                PaymentWebhookEvent::withoutGlobalScopes()->firstOrCreate(
+                    ['idempotency_key' => $pendingKey],
+                    [
+                        'tenant_id' => $tenantId,
+                        'payment_gateway_id' => $gateway?->id,
+                        'provider' => $providerId,
+                        'event_id' => $safeEventId,
+                        'event_type' => $parsed['status'] ?? 'pending_verification',
+                        'signature_valid' => false,
+                        'source_ip' => $request->ip(),
+                        'payload' => $payload,
+                        'status' => 'pending_verification',
+                        'error_message' => 'Provider transaction authenticity was not established. No reconciliation or activation occurred.',
+                    ]
+                );
+
+                return [
+                    'success' => false,
+                    'status' => 202,
+                    'pending_verification' => true,
+                    'message' => 'Provider verification is pending. No payment reconciliation or service activation occurred.',
+                ];
+            }
+
             PaymentWebhookEvent::create([
                 'tenant_id'          => $tenantId,
                 'payment_gateway_id' => $gateway?->id,
@@ -143,6 +209,65 @@ class PaymentOrchestratorService
                 'status'  => 422,
                 'message' => 'Unable to map webhook event to an authorized ISP tenant.',
             ];
+        }
+
+        if ($signatureValid && ($parsed['status'] ?? null) === 'verified' && in_array($providerId, ['mpesa_daraja', 'pesapal', 'paypal'], true)) {
+            $pendingPayment = $this->findPendingPayment($tenantId, $parsed);
+            $verificationIssue = null;
+            $verifiedDarajaC2b = $providerId === 'mpesa_daraja'
+                && ($parsed['source_channel'] ?? null) === 'api_webhook'
+                && !empty($parsed['external_transaction_id']);
+            if (!$pendingPayment && !$verifiedDarajaC2b) {
+                $verificationIssue = 'No tenant-scoped pending checkout matches the provider transaction.';
+            } elseif (!$gateway || ($pendingPayment && (int) $pendingPayment->payment_gateway_id !== (int) $gateway->id)) {
+                $verificationIssue = 'Provider transaction does not match the payment gateway that created the checkout.';
+            } elseif (!is_numeric($parsed['amount'] ?? null) || (float) $parsed['amount'] <= 0) {
+                $verificationIssue = 'Provider-confirmed amount is missing or invalid.';
+            } elseif ($pendingPayment && abs((float) $parsed['amount'] - (float) $pendingPayment->amount) >= 0.01) {
+                $verificationIssue = 'Provider-confirmed amount does not match the pending checkout amount.';
+            } elseif (empty($parsed['currency'])) {
+                $verificationIssue = 'Provider-confirmed currency is missing.';
+            } elseif ($pendingPayment && strtoupper((string) $parsed['currency']) !== strtoupper((string) $pendingPayment->currency)) {
+                $verificationIssue = 'Provider-confirmed currency does not match the pending checkout currency.';
+            } elseif (
+                empty($parsed['account_reference'])
+                || ($pendingPayment && !hash_equals((string) $pendingPayment->account_reference, (string) $parsed['account_reference']))
+            ) {
+                $verificationIssue = 'Provider-confirmed account or invoice reference does not match the pending checkout.';
+            } elseif (
+                $pendingPayment
+                && !empty($parsed['phone_number'])
+                && $this->normalizePhone((string) $parsed['phone_number']) !== $this->normalizePhone((string) $pendingPayment->phone_number)
+            ) {
+                $verificationIssue = 'Provider-confirmed payer phone does not match the pending checkout.';
+            }
+
+            if ($verificationIssue !== null) {
+                $safeEventId = substr((string) $eventId, 0, 120);
+                $pendingKey = "{$providerId}:{$tenantId}:{$safeEventId}";
+                PaymentWebhookEvent::withoutGlobalScopes()->firstOrCreate(
+                    ['idempotency_key' => $pendingKey],
+                    [
+                        'tenant_id' => $tenantId,
+                        'payment_gateway_id' => $gateway?->id,
+                        'provider' => $providerId,
+                        'event_id' => $safeEventId,
+                        'event_type' => $parsed['status'],
+                        'signature_valid' => true,
+                        'source_ip' => $request->ip(),
+                        'payload' => $payload,
+                        'status' => 'pending_verification',
+                        'error_message' => $verificationIssue,
+                    ]
+                );
+
+                return [
+                    'success' => false,
+                    'status' => 202,
+                    'pending_verification' => true,
+                    'message' => 'Provider transaction details do not match an authorized pending checkout. No reconciliation or activation occurred.',
+                ];
+            }
         }
 
         // Update gateway last webhook timestamp
@@ -206,6 +331,16 @@ class PaymentOrchestratorService
                 'payload'            => $payload,
                 'status'             => 'received',
             ]);
+            if ($existingEvent && $existingEvent->status === 'pending_verification') {
+                $webhookEvent->update([
+                    'payment_gateway_id' => $gateway?->id,
+                    'event_type' => $parsed['status'] ?? 'payment',
+                    'signature_valid' => true,
+                    'payload' => $payload,
+                    'status' => 'received',
+                    'error_message' => null,
+                ]);
+            }
 
             // Handle Reversal / Chargeback / Refund
             if (($parsed['status'] ?? '') === 'reversed') {
@@ -863,7 +998,17 @@ class PaymentOrchestratorService
             ?? ($payload['Body']['stkCallback']['BusinessShortCode'] ?? null)
             ?? ($payload['shortcode'] ?? null);
 
-        $query = PaymentGateway::withoutGlobalScopes()->where('is_active', true);
+        $providerId = $this->getAdapter($provider)->getProviderIdentifier();
+        $providerNames = match ($providerId) {
+            'mpesa_daraja' => ['mpesa_daraja', 'mpesa_c2b', 'mpesa_till'],
+            'pesapal' => ['pesapal'],
+            'paypal' => ['paypal'],
+            default => [$provider],
+        };
+
+        $query = PaymentGateway::withoutGlobalScopes()
+            ->where('is_active', true)
+            ->whereIn('provider', $providerNames);
 
         if ($explicitTenantId) {
             $query->where('tenant_id', $explicitTenantId);

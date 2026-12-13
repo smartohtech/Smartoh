@@ -16,6 +16,7 @@ class NocCapacityFeatureTest extends TestCase
         $tenant = Tenant::first() ?? Tenant::create([
             'name'   => 'Smartoh Technologies',
             'status' => 'active',
+            'settings' => ['upstream_capacity_mbps' => 10000],
         ]);
 
         return User::where('role', 'super_admin')->first()

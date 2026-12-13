@@ -7,6 +7,7 @@ use App\Models\DeviceEvent;
 use App\Models\DeviceEvidence;
 use App\Models\DeviceModel;
 use App\Models\DiscoveryJob;
+use App\Models\ClientRouter;
 use App\Models\NetworkSegment;
 use App\Models\Tenant;
 use App\Models\TenantDeviceModel;
@@ -22,13 +23,11 @@ use App\Services\UDIE\FingerprintEngine;
 use App\Services\UDIE\IdentificationEngine;
 use App\Services\UDIE\ManagementPathSelector;
 use App\Services\UDIE\ParentChildCorrelationEngine;
-use Illuminate\Foundation\Testing\DatabaseTransactions;
+use App\Services\TR069\AcsService;
 use Tests\TestCase;
 
 class UdieEngineTest extends TestCase
 {
-    use DatabaseTransactions;
-
     protected User $user;
     protected Tenant $tenant;
 
@@ -49,6 +48,45 @@ class UdieEngineTest extends TestCase
             'password' => bcrypt('secret123'),
             'role' => 'super_admin',
         ]);
+    }
+
+    public function test_cwmp_inform_uses_reported_identity_without_fabricated_telemetry_or_cross_tenant_registration(): void
+    {
+        $xml = '<Inform><Manufacturer>Huawei</Manufacturer><ProductClass>HG8145H</ProductClass><SerialNumber>HWTC-ACS-TEST-1</SerialNumber><OUI>00259E</OUI></Inform>';
+        $router = ClientRouter::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'serial_number' => 'HWTC-ACS-TEST-1',
+            'cwmp_username' => 'acs-test-user',
+            'cwmp_password_encrypted' => encrypt('acs-test-password'),
+        ]);
+        $acs = app(AcsService::class);
+        $result = $acs->handleInform($xml, $this->tenant->id);
+
+        $this->assertArrayNotHasKey('error', $result);
+        $router->refresh();
+        $this->assertNull($router->optical_power_rx);
+        $this->assertNull($router->optical_power_tx);
+        $this->assertNull($router->software_version);
+        $this->assertSame(0, $router->uptime_seconds);
+
+        $otherTenant = Tenant::create([
+            'name' => 'Other UDIE Test ISP',
+            'domain' => 'other-udie-test.smartoh.net',
+            'status' => 'active',
+        ]);
+        $crossTenantResult = $acs->handleInform($xml, $otherTenant->id);
+
+        $this->assertArrayHasKey('error', $crossTenantResult);
+        $this->assertDatabaseMissing('client_routers', [
+            'tenant_id' => $otherTenant->id,
+            'serial_number' => 'HWTC-ACS-TEST-1',
+        ]);
+
+        $unregisteredResult = $acs->handleInform(
+            '<Inform><SerialNumber>UNREGISTERED-SERIAL</SerialNumber></Inform>',
+            $this->tenant->id
+        );
+        $this->assertArrayHasKey('error', $unregisteredResult);
     }
 
     /**
@@ -512,6 +550,86 @@ class UdieEngineTest extends TestCase
         $responseIngest->assertStatus(200);
         $responseIngest->assertJsonPath('success', true);
         $responseIngest->assertJsonPath('device.manufacturer', 'Huawei');
+    }
+
+    public function test_udie_api_requires_authorized_user_and_tenant_scope(): void
+    {
+        $device = Device::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'device_type' => 'router',
+            'serial_number' => 'UDIE-PRIVATE-1',
+        ]);
+
+        $this->getJson('/api/udie/devices')->assertUnauthorized();
+
+        $clientUser = User::create([
+            'tenant_id' => $this->tenant->id,
+            'name' => 'Subscriber',
+            'email' => 'subscriber-udie@example.test',
+            'password' => bcrypt('secret123'),
+            'role' => 'client',
+        ]);
+        $this->actingAs($clientUser)->getJson('/api/udie/devices')->assertForbidden();
+
+        $otherTenant = Tenant::create([
+            'name' => 'Other UDIE Test ISP',
+            'domain' => 'other-udie-test.smartoh.net',
+            'status' => 'active',
+        ]);
+        $otherAdmin = User::create([
+            'tenant_id' => $otherTenant->id,
+            'name' => 'Other ISP Admin',
+            'email' => 'other-admin-udie@example.test',
+            'password' => bcrypt('secret123'),
+            'role' => 'isp_admin',
+        ]);
+
+        $this->actingAs($otherAdmin)
+            ->getJson("/api/udie/devices/{$device->id}")
+            ->assertNotFound();
+        $this->actingAs($otherAdmin)
+            ->getJson('/api/udie/devices?search=UDIE-PRIVATE-1')
+            ->assertJsonPath('pagination.total', 0);
+    }
+
+    public function test_cwmp_endpoint_requires_tls_pre_enrollment_and_matching_basic_credentials(): void
+    {
+        $xml = '<Inform><Manufacturer>Huawei</Manufacturer><ProductClass>HG8145H</ProductClass><SerialNumber>HWTC-ACS-HTTP-1</SerialNumber></Inform>';
+        $router = ClientRouter::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'serial_number' => 'HWTC-ACS-HTTP-1',
+            'cwmp_username' => 'acs-http-user',
+            'cwmp_password_encrypted' => encrypt('acs-http-password'),
+        ]);
+
+        $sendInform = function (string $content, ?array $credentials = null, bool $https = true) {
+            $server = ['CONTENT_TYPE' => 'text/xml'];
+            if ($https) {
+                $server['HTTPS'] = 'on';
+            }
+            if ($credentials) {
+                $server['PHP_AUTH_USER'] = $credentials[0];
+                $server['PHP_AUTH_PW'] = $credentials[1];
+            }
+
+            $url = $https ? 'https://localhost/cwmp/inform' : 'http://localhost/cwmp/inform';
+
+            return $this->call('POST', $url, [], [], [], $server, $content);
+        };
+
+        $sendInform($xml, null, false)
+            ->assertStatus(426);
+
+        $sendInform($xml)->assertStatus(401);
+
+        $sendInform($xml, ['acs-http-user', 'wrong-password'])->assertStatus(401);
+
+        $sendInform($xml, ['acs-http-user', 'acs-http-password'])->assertOk();
+
+        $this->assertNotNull($router->fresh()->last_inform_at);
+
+        $unknownXml = '<Inform><SerialNumber>UNKNOWN-ACS-SERIAL</SerialNumber></Inform>';
+        $sendInform($unknownXml, ['acs-http-user', 'acs-http-password'])->assertStatus(401);
     }
 
     /**

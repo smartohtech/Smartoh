@@ -1,5 +1,9 @@
 @extends('layouts.app')
 
+@push('head')
+    @vite('resources/js/gis.js')
+@endpush
+
 @section('content')
 <div class="space-y-5">
 
@@ -24,6 +28,11 @@
                 @else
                     <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
                         Tenant Workspace: {{ $activeTenant?->name ?? 'ISP Network' }}
+                    </span>
+                @endif
+                @if($demoAssetsEnabled)
+                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                        Local development GIS sample enrichment enabled
                     </span>
                 @endif
             </div>
@@ -800,6 +809,21 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!window.L) return;
 
     const gisConfig = @json($gisConfig);
+    function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, character => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#039;'
+        })[character]);
+    }
+
+    function bindTextTooltip(layer, value, options = {}) {
+        const content = document.createElement('span');
+        content.textContent = String(value ?? '');
+        layer.bindTooltip(content, options);
+    }
     const countiesGeoJson = @json($countiesGeoJson);
     const nationalCorridors = @json($nationalCorridors);
     const majorTowns = @json($majorTowns);
@@ -822,6 +846,17 @@ document.addEventListener('DOMContentLoaded', function () {
         zoomControl: true,
         preferCanvas: true
     });
+    const mapContainer = document.getElementById('gisMap');
+    let mapResizeObserver = null;
+    if ('ResizeObserver' in window && mapContainer) {
+        mapResizeObserver = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+        mapResizeObserver.observe(mapContainer);
+    }
+    window.addEventListener('pagehide', (event) => {
+        if (event.persisted) return;
+        mapResizeObserver?.disconnect();
+        map.remove();
+    }, { once: true });
 
     // Basemap Tile Layers (Configurable via environment variables)
     const tileLayers = {
@@ -932,7 +967,7 @@ document.addEventListener('DOMContentLoaded', function () {
             onEachFeature: function (feature, layer) {
                 if (feature.properties.feature_type === 'county_boundary') {
                     const p = feature.properties;
-                    layer.bindTooltip(`County ${p.county_code}: ${p.county_name} (${p.capital})`, { sticky: true });
+                    bindTextTooltip(layer, `County ${p.county_code}: ${p.county_name} (${p.capital})`, { sticky: true });
                     layer.on('click', function () {
                         inspectFeature({
                             title: `${p.county_name} County (Code ${p.county_code})`,
@@ -940,11 +975,11 @@ document.addEventListener('DOMContentLoaded', function () {
                             coords: [p.centroid_lat, p.centroid_lng],
                             detailsHtml: `
                                 <div class="space-y-1">
-                                    <div><strong>Constitutional Code:</strong> ${p.county_code} / 047</div>
-                                    <div><strong>County Headquarters:</strong> ${p.capital}</div>
-                                    <div><strong>Region:</strong> ${p.region}</div>
-                                    <div><strong>CRS:</strong> ${p.crs}</div>
-                                    <div class="text-[11px] text-slate-400 pt-1">Source: ${p.source}</div>
+                                    <div><strong>Constitutional Code:</strong> ${escapeHtml(p.county_code)} / 047</div>
+                                    <div><strong>County Headquarters:</strong> ${escapeHtml(p.capital)}</div>
+                                    <div><strong>Region:</strong> ${escapeHtml(p.region)}</div>
+                                    <div><strong>CRS:</strong> ${escapeHtml(p.crs)}</div>
+                                    <div class="text-[11px] text-slate-400 pt-1">Source: ${escapeHtml(p.source)}</div>
                                 </div>
                             `
                         });
@@ -965,7 +1000,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 dashArray: '8, 6'
             }).addTo(layerGroups.corridors);
 
-            line.bindTooltip(`Highway Corridor: ${corridor.name}`, { sticky: true });
+            bindTextTooltip(line, `Highway Corridor: ${corridor.name}`, { sticky: true });
         });
     }
 
@@ -983,7 +1018,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 fillOpacity: 0.75
             }).addTo(layerGroups.towns);
 
-            marker.bindTooltip(`${town.name} (${town.county} County)`);
+            bindTextTooltip(marker, `${town.name} (${town.county} County)`);
         });
     }
 
@@ -1026,9 +1061,14 @@ document.addEventListener('DOMContentLoaded', function () {
         const clusterEnabled = document.getElementById('toggleClusterMode').checked;
         const currentZoom = map.getZoom();
 
-        // Proximity clustering at country/county zoom levels (Z <= 10) when enabled
-        const shouldCluster = clusterEnabled && currentZoom <= 10;
-        const countyBuckets = {};
+        const shouldCluster = currentZoom <= 10
+            && (clusterEnabled || infraAssets.length + clientLocations.length > 250);
+        const visibleBounds = map.getBounds();
+        const maxVisibleMarkers = 500;
+        let renderedAssetMarkers = 0;
+        let renderedClientMarkers = 0;
+        const countyBuckets = Object.create(null);
+        const clientBuckets = Object.create(null);
 
         // Render Network Sites
         networkSites.forEach(function (site) {
@@ -1045,7 +1085,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 fillOpacity: 0.9
             }).addTo(layerGroups.pop);
 
-            marker.bindTooltip(`ISP Site: ${site.name} (${site.code})`);
+            bindTextTooltip(marker, `ISP Site: ${site.name} (${site.code})`);
             marker.on('click', function () {
                 inspectFeature({
                     title: `${site.name} (${site.code})`,
@@ -1053,7 +1093,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     coords: [site.latitude, site.longitude],
                     detailsHtml: `
                         <div class="space-y-1">
-                            <div><strong>Location:</strong> ${site.location_name || site.county}</div>
+                            <div><strong>Location:</strong> ${escapeHtml(site.location_name || site.county)}</div>
                             <div><strong>Coordinates:</strong> <span class="font-mono">${site.latitude.toFixed(6)}, ${site.longitude.toFixed(6)}</span></div>
                             <div><strong>Status:</strong> <span class="text-emerald-500 font-bold">${site.is_active ? 'ACTIVE' : 'INACTIVE'}</span></div>
                         </div>
@@ -1074,6 +1114,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 Array.isArray(asset.coordinates_json) && asset.coordinates_json.length >= 2;
 
             if (isLine) {
+                if (currentZoom <= 10 || renderedAssetMarkers >= maxVisibleMarkers ||
+                    !asset.coordinates_json.some(point => visibleBounds.contains(point))) return;
+                renderedAssetMarkers++;
                 const isWireless = asset.asset_subtype === 'wireless_link';
                 const polyline = L.polyline(asset.coordinates_json, {
                     color: asset.status === 'faulty' ? '#ef4444' : (isWireless ? '#d946ef' : '#06b6d4'),
@@ -1084,7 +1127,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 const km = ((asset.length_meters || 0) / 1000).toFixed(2);
                 const estLossDb = (km * (asset.cable_loss_db_per_km || 0.35)).toFixed(2);
-                polyline.bindTooltip(`${asset.name} (${km} km)`);
+                bindTextTooltip(polyline, `${asset.name} (${km} km)`);
                 polyline.on('click', function () {
                     inspectAssetRecord(asset, km, estLossDb);
                 });
@@ -1096,15 +1139,16 @@ document.addEventListener('DOMContentLoaded', function () {
             if (shouldCluster) {
                 const key = `${asset.county || 'Kenya'}`;
                 if (!countyBuckets[key]) {
-                    countyBuckets[key] = { count: 0, latSum: 0, lngSum: 0, county: key, items: [] };
+                    countyBuckets[key] = { count: 0, latSum: 0, lngSum: 0, county: key };
                 }
                 countyBuckets[key].count++;
                 countyBuckets[key].latSum += asset.latitude;
                 countyBuckets[key].lngSum += asset.longitude;
-                countyBuckets[key].items.push(asset);
                 return;
             }
 
+            if (!visibleBounds.contains([asset.latitude, asset.longitude]) || renderedAssetMarkers >= maxVisibleMarkers) return;
+            renderedAssetMarkers++;
             const style = subtypeStyles[asset.asset_subtype] || subtypeStyles.fat_box;
             const ringColor = statusColors[asset.status] || '#ffffff';
 
@@ -1117,7 +1161,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 fillOpacity: 0.92
             }).addTo(targetGroup);
 
-            marker.bindTooltip(`${asset.name} [${asset.code}] (${asset.county})`);
+            bindTextTooltip(marker, `${asset.name} [${asset.code}] (${asset.county})`);
             marker.on('click', function () {
                 inspectAssetRecord(asset);
             });
@@ -1135,7 +1179,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     iconAnchor: [17, 17]
                 });
                 const cm = L.marker([cLat, cLng], { icon: clusterIcon }).addTo(layerGroups.pop);
-                cm.bindTooltip(`${bucket.county} County Cluster: ${bucket.count} Network Assets (Click to zoom in)`);
+                bindTextTooltip(cm, `${bucket.county} County Cluster: ${bucket.count} Network Assets (Click to zoom in)`);
                 cm.on('click', function () {
                     map.flyTo([cLat, cLng], 13, { duration: 0.8 });
                 });
@@ -1149,6 +1193,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (siteFilter && String(cli.site_id) !== String(siteFilter)) return;
                 if (statusFilter && cli.status !== statusFilter) return;
 
+                if (shouldCluster) {
+                    const key = cli.county || 'Kenya';
+                    if (!clientBuckets[key]) {
+                        clientBuckets[key] = { count: 0, latSum: 0, lngSum: 0, county: key };
+                    }
+                    clientBuckets[key].count++;
+                    clientBuckets[key].latSum += cli.latitude;
+                    clientBuckets[key].lngSum += cli.longitude;
+                    return;
+                }
+
+                if (!visibleBounds.contains([cli.latitude, cli.longitude]) || renderedClientMarkers >= maxVisibleMarkers) return;
+                renderedClientMarkers++;
                 const marker = L.circleMarker([cli.latitude, cli.longitude], {
                     radius: 5.5,
                     fillColor: cli.status === 'active' ? '#06b6d4' : '#ef4444',
@@ -1157,7 +1214,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     fillOpacity: 0.88
                 }).addTo(layerGroups.customer);
 
-                marker.bindTooltip(`Subscriber: ${cli.name} (${cli.account_number})`);
+                bindTextTooltip(marker, `Subscriber: ${cli.name} (${cli.account_number})`);
                 marker.on('click', function () {
                     inspectFeature({
                         title: `${cli.name} (${cli.account_number})`,
@@ -1165,16 +1222,30 @@ document.addEventListener('DOMContentLoaded', function () {
                         coords: [cli.latitude, cli.longitude],
                         detailsHtml: `
                             <div class="space-y-1">
-                                <div><strong>Service Type:</strong> ${String(cli.connection_type || 'FTTH').toUpperCase()}</div>
-                                <div><strong>Status:</strong> <span class="font-bold">${String(cli.status).toUpperCase()}</span></div>
-                                <div><strong>ONU/ONT Serial:</strong> <span class="font-mono">${cli.onu_serial || 'N/A'}</span></div>
-                                <div><strong>Optical Rx Signal:</strong> <span class="font-mono">${cli.signal_rx_dbm ? cli.signal_rx_dbm + ' dBm' : 'Verified'}</span></div>
-                                <div><strong>Address:</strong> ${cli.address || cli.county}</div>
+                                <div><strong>Service Type:</strong> ${escapeHtml(String(cli.connection_type || 'FTTH').toUpperCase())}</div>
+                                <div><strong>Status:</strong> <span class="font-bold">${escapeHtml(String(cli.status).toUpperCase())}</span></div>
+                                <div><strong>ONU/ONT Serial:</strong> <span class="font-mono">${escapeHtml(cli.onu_serial || 'N/A')}</span></div>
+                                <div><strong>Optical Rx Signal:</strong> <span class="font-mono">${escapeHtml(cli.signal_rx_dbm ? cli.signal_rx_dbm + ' dBm' : 'Verified')}</span></div>
+                                <div><strong>Address:</strong> ${escapeHtml(cli.address || cli.county)}</div>
                                 <div><strong>GPS Coordinates:</strong> <span class="font-mono">${cli.latitude.toFixed(6)}, ${cli.longitude.toFixed(6)}</span></div>
                             </div>
                         `
                     });
                 });
+            });
+
+            Object.values(clientBuckets).forEach(function (bucket) {
+                const lat = bucket.latSum / bucket.count;
+                const lng = bucket.lngSum / bucket.count;
+                const icon = L.divIcon({
+                    className: 'gis-cluster-icon',
+                    html: `<div style="background:#0891b2;color:#fff;border:2px solid #fff;border-radius:9999px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;">${bucket.count}</div>`,
+                    iconSize: [34, 34],
+                    iconAnchor: [17, 17]
+                });
+                const marker = L.marker([lat, lng], { icon }).addTo(layerGroups.customer);
+                bindTextTooltip(marker, `${bucket.county} County: ${bucket.count} subscriber locations (click to zoom)`);
+                marker.on('click', () => map.flyTo([lat, lng], 13));
             });
         }
     }
@@ -1191,8 +1262,8 @@ document.addEventListener('DOMContentLoaded', function () {
         container.innerHTML = `
             <div class="space-y-2">
                 <div>
-                    <div class="font-extrabold text-slate-900 dark:text-white text-xs">${data.title}</div>
-                    <div class="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">${data.subtitle}</div>
+                    <div class="font-extrabold text-slate-900 dark:text-white text-xs">${escapeHtml(data.title)}</div>
+                    <div class="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">${escapeHtml(data.subtitle)}</div>
                 </div>
                 ${data.detailsHtml}
                 ${data.actionsHtml || ''}
@@ -1227,10 +1298,10 @@ document.addEventListener('DOMContentLoaded', function () {
             coords: [asset.latitude || 0.0236, asset.longitude || 37.9062],
             detailsHtml: `
                 <div class="space-y-1 text-[11px]">
-                    <div><strong>Operational Status:</strong> <span class="uppercase font-bold">${asset.status}</span></div>
-                    <div><strong>Location:</strong> ${asset.town || ''} ${asset.estate_or_road ? '• ' + asset.estate_or_road : ''} (${asset.county})</div>
+                    <div><strong>Operational Status:</strong> <span class="uppercase font-bold">${escapeHtml(asset.status)}</span></div>
+                    <div><strong>Location:</strong> ${escapeHtml(asset.town || '')} ${asset.estate_or_road ? '• ' + escapeHtml(asset.estate_or_road) : ''} (${escapeHtml(asset.county)})</div>
                     <div><strong>Coordinates:</strong> <span class="font-mono">${Number(asset.latitude).toFixed(6)}, ${Number(asset.longitude).toFixed(6)}</span></div>
-                    <div><strong>Coordinate Source:</strong> <span class="font-mono">${asset.coordinate_source}</span></div>
+                    <div><strong>Coordinate Source:</strong> <span class="font-mono">${escapeHtml(asset.coordinate_source)}</span></div>
                     ${routeKm ? `<div><strong>Route Geodesic Length:</strong> ${routeKm} km (Est. Attenuation: ${estLossDb} dB)</div>` : ''}
                     ${asset.total_ports > 0 ? `
                         <div>
@@ -1240,7 +1311,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             </div>
                         </div>
                     ` : ''}
-                    ${asset.notes ? `<div class="text-slate-500 italic pt-1">"${asset.notes}"</div>` : ''}
+                    ${asset.notes ? `<div class="text-slate-500 italic pt-1">"${escapeHtml(asset.notes)}"</div>` : ''}
                 </div>
             `,
             actionsHtml: actionsHtml
@@ -1292,7 +1363,7 @@ document.addEventListener('DOMContentLoaded', function () {
     renderMajorTowns();
     renderNetworkAssets();
 
-    map.on('zoomend', function () {
+    map.on('moveend', function () {
         document.getElementById('liveCursorZoom').textContent = `(Z${map.getZoom()})`;
         renderNetworkAssets();
     });
@@ -1535,7 +1606,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         const county = document.getElementById('filterCounty').value;
-        searchDropdown.innerHTML = `<div class="p-3 text-xs text-slate-500">Searching Kenya Gazetteer, tenant GIS assets &amp; geocoder for "${q}"...</div>`;
+        searchDropdown.innerHTML = `<div class="p-3 text-xs text-slate-500">Searching Kenya Gazetteer, tenant GIS assets &amp; geocoder for "${escapeHtml(q)}"...</div>`;
         searchDropdown.classList.remove('hidden');
 
         fetch(`${searchEndpoint}?q=${encodeURIComponent(q)}&county=${encodeURIComponent(county)}`, {
@@ -1546,7 +1617,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!data.results || data.results.length === 0) {
                 searchDropdown.innerHTML = `
                     <div class="p-3 text-xs text-amber-600 dark:text-amber-400">
-                        No verified Kenyan county, town, road, coordinate, or network asset matched "${q}". Coordinates are never invented when unverified.
+                        No verified Kenyan county, town, road, coordinate, or network asset matched "${escapeHtml(q)}". Coordinates are never invented when unverified.
                     </div>
                 `;
                 return;
@@ -1555,9 +1626,9 @@ document.addEventListener('DOMContentLoaded', function () {
             searchDropdown.innerHTML = data.results.map((item, idx) => `
                 <button type="button" data-result-idx="${idx}" class="w-full text-left p-2.5 hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-start justify-between gap-2">
                     <div>
-                        <div class="text-xs font-bold text-slate-900 dark:text-white">${item.name}</div>
-                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${item.subtitle || item.category}</div>
-                        <div class="text-[10px] text-slate-400 font-mono mt-0.5">[${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}] • ${item.source}</div>
+                        <div class="text-xs font-bold text-slate-900 dark:text-white">${escapeHtml(item.name)}</div>
+                        <div class="text-[11px] text-slate-500 dark:text-slate-400">${escapeHtml(item.subtitle || item.category)}</div>
+                        <div class="text-[10px] text-slate-400 font-mono mt-0.5">[${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}] • ${escapeHtml(item.source)}</div>
                     </div>
                     <span class="px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${item.verified_exact ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'}">
                         ${item.verified_exact ? 'Verified Exact' : 'Centroid / Approx'}

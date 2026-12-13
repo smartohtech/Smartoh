@@ -14,48 +14,44 @@ class AcsService
      */
     public function handleInform(string $xmlContent, ?int $tenantId = null): array
     {
-        Log::info("TR-069 ACS: Received Inform message");
-
-        $serial = 'SN' . rand(1000000, 9999999);
-        $oui = '00259E'; // e.g. Huawei / TP-Link
-        $manufacturer = 'Smartoh CPE';
-        $model = 'HG8245H';
-        $softwareVersion = 'V5R019C00S105';
-
-        // Extract using regex or SimpleXML
-        if (preg_match('/<SerialNumber>(.*?)<\/SerialNumber>/i', $xmlContent, $m)) {
-            $serial = trim($m[1]);
-        }
-        if (preg_match('/<OUI>(.*?)<\/OUI>/i', $xmlContent, $m)) {
-            $oui = trim($m[1]);
-        }
-        if (preg_match('/<ProductClass>(.*?)<\/ProductClass>/i', $xmlContent, $m)) {
-            $model = trim($m[1]);
-        }
-        if (preg_match('/<Manufacturer>(.*?)<\/Manufacturer>/i', $xmlContent, $m)) {
-            $manufacturer = trim($m[1]);
+        $serial = $this->extractXmlValue($xmlContent, 'SerialNumber');
+        if (!$serial) {
+            return $this->informError('The CWMP Inform did not include a device serial number.');
         }
 
-        // Update or register router in database
-        $router = ClientRouter::firstOrCreate(
-            ['serial_number' => $serial],
-            [
-                'tenant_id' => $tenantId ?: 1,
-                'manufacturer' => $manufacturer,
-                'model' => $model,
-                'preferred_management_path' => 'tr069',
-                'status' => 'online',
-            ]
-        );
+        $router = ClientRouter::withoutGlobalScopes()
+            ->where('serial_number', $serial)
+            ->first();
 
-        $router->update([
+        if (!$router) {
+            return $this->informError('The CWMP device is not pre-enrolled.');
+        }
+
+        $oui = $this->extractXmlValue($xmlContent, 'OUI');
+        $manufacturer = $this->extractXmlValue($xmlContent, 'Manufacturer');
+        $model = $this->extractXmlValue($xmlContent, 'ProductClass');
+        $softwareVersion = $this->extractParameterValue($xmlContent, 'SoftwareVersion');
+
+        if (!$tenantId) {
+            $tenantId = (int) $router->tenant_id;
+        } elseif ((int) $router->tenant_id !== $tenantId) {
+            return $this->informError('The CWMP device is registered to a different tenant.');
+        }
+
+        $updates = [
             'status' => 'online',
-            'software_version' => $softwareVersion,
             'last_inform_at' => now(),
-            'optical_power_rx' => $router->optical_power_rx ?: -19.45,
-            'optical_power_tx' => $router->optical_power_tx ?: 2.30,
-            'uptime_seconds' => $router->uptime_seconds + 3600,
-        ]);
+        ];
+        if ($manufacturer) {
+            $updates['manufacturer'] = $manufacturer;
+        }
+        if ($model) {
+            $updates['model'] = $model;
+        }
+        if ($softwareVersion) {
+            $updates['software_version'] = $softwareVersion;
+        }
+        $router->update($updates);
 
         // Feed verified TR-069 CWMP Inform evidence into the shared central Device Registry
         try {
@@ -66,15 +62,15 @@ class AcsService
                 ipAddress: $router->ip_address,
                 macAddress: $router->mac_address,
                 serialNumber: $router->serial_number,
-                manufacturer: $manufacturer,
-                model: $model,
-                productClass: $model,
-                firmwareVersion: $softwareVersion,
+                manufacturer: $router->manufacturer,
+                model: $router->model,
+                productClass: $router->model,
+                firmwareVersion: $router->software_version,
                 deviceType: 'router',
                 customerId: $router->client_id,
                 siteId: $router->site_id,
                 confidenceContribution: 92.0,
-                rawMetadata: ['oui' => $oui, 'client_router_id' => $router->id]
+                rawMetadata: array_filter(['oui' => $oui, 'client_router_id' => $router->id], static fn ($value) => $value !== null)
             ));
         } catch (\Throwable $e) {
             Log::warning("TR-069 UDIE sync skipped: {$e->getMessage()}");
@@ -97,6 +93,48 @@ XML;
             'router' => $router,
             'soap_response' => $soapResponse,
         ];
+    }
+
+    private function extractXmlValue(string $xml, string $tag): ?string
+    {
+        $tagPattern = preg_quote($tag, '/');
+        if (!preg_match('/<(?:[\w.-]+:)?' . $tagPattern . '\b[^>]*>(.*?)<\/(?:[\w.-]+:)?' . $tagPattern . '\s*>/is', $xml, $matches)) {
+            return null;
+        }
+
+        $value = trim(html_entity_decode(strip_tags($matches[1]), ENT_QUOTES | ENT_XML1, 'UTF-8'));
+
+        return $value !== '' ? $value : null;
+    }
+
+    private function extractParameterValue(string $xml, string $parameter): ?string
+    {
+        $parameterPattern = preg_quote($parameter, '/');
+        if (!preg_match('/<(?:[\w.-]+:)?Name\b[^>]*>[^<]*' . $parameterPattern . '<\/(?:[\w.-]+:)?Name>\s*<(?:[\w.-]+:)?Value\b[^>]*>(.*?)<\/(?:[\w.-]+:)?Value>/is', $xml, $matches)) {
+            return null;
+        }
+
+        $value = trim(html_entity_decode(strip_tags($matches[1]), ENT_QUOTES | ENT_XML1, 'UTF-8'));
+
+        return $value !== '' ? $value : null;
+    }
+
+    private function informError(string $message): array
+    {
+        Log::warning("TR-069 ACS rejected Inform: {$message}");
+
+        $soapResponse = <<<XML
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+    <soapenv:Body>
+        <soapenv:Fault>
+            <faultcode>Client</faultcode>
+            <faultstring>{$message}</faultstring>
+        </soapenv:Fault>
+    </soapenv:Body>
+</soapenv:Envelope>
+XML;
+
+        return ['router' => null, 'error' => $message, 'soap_response' => $soapResponse];
     }
 
     /**

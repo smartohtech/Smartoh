@@ -19,7 +19,7 @@ Route::prefix('webhooks/payments')->middleware('throttle:120,1')->group(function
 | UDIE RESTful APIs
 |--------------------------------------------------------------------------
 */
-Route::prefix('udie')->group(function () {
+Route::middleware(['web', 'auth', 'role:isp_admin,network_admin,noc_engineer'])->prefix('udie')->group(function () {
     Route::get('/devices', [UdieApiController::class, 'index']);
     Route::get('/devices/{id}', [UdieApiController::class, 'show']);
     Route::post('/discover', [UdieApiController::class, 'discover']);

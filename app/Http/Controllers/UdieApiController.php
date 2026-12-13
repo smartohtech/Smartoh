@@ -26,10 +26,23 @@ class UdieApiController extends Controller
 
     protected function getTenantId(): int
     {
-        if (app()->bound('current_tenant_id')) {
-            return (int) app('current_tenant_id');
+        $user = request()->user();
+        if (!$user) {
+            abort(401);
         }
-        return (int) (session('current_tenant_id') ?? auth()->user()?->tenant_id ?? 1);
+
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) ($user->tenant_id ?? 0);
+
+        if (
+            $tenantId <= 0
+            || (!$user->isSuperAdmin() && (int) $user->tenant_id !== $tenantId)
+        ) {
+            abort(403, 'A valid tenant context is required.');
+        }
+
+        return $tenantId;
     }
 
     /**
@@ -37,15 +50,25 @@ class UdieApiController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        $request->validate([
+            'search' => 'sometimes|string|max:100',
+            'status' => 'sometimes|string|max:50',
+            'ident_status' => 'sometimes|string|max:50',
+            'vrf_id' => 'sometimes|integer|min:1',
+            'per_page' => 'sometimes|integer|min:1|max:100',
+        ]);
+
         $tenantId = $this->getTenantId();
 
         $devices = Device::where('tenant_id', $tenantId)
             ->with(['deviceModel', 'tenantDeviceModel', 'parentDevice', 'childDevices', 'vrf', 'networkSegment'])
             ->when($request->search, function($q, $s) {
-                $q->where('ip_address', 'LIKE', "%{$s}%")
-                  ->orWhere('mac_address', 'LIKE', "%{$s}%")
-                  ->orWhere('serial_number', 'LIKE', "%{$s}%")
-                  ->orWhere('model', 'LIKE', "%{$s}%");
+                $q->where(function ($searchQuery) use ($s) {
+                    $searchQuery->where('ip_address', 'LIKE', "%{$s}%")
+                        ->orWhere('mac_address', 'LIKE', "%{$s}%")
+                        ->orWhere('serial_number', 'LIKE', "%{$s}%")
+                        ->orWhere('model', 'LIKE', "%{$s}%");
+                });
             })
             ->when($request->status, fn($q, $s) => $q->where('status', $s))
             ->when($request->ident_status, fn($q, $s) => $q->where('identification_status', $s))
@@ -105,12 +128,16 @@ class UdieApiController extends Controller
 
         RunDeviceDiscoveryJob::dispatchSync($job->id);
         $job->refresh();
+        $completed = $job->status === 'completed';
+        $isSimulation = $completed && app()->environment(['local', 'testing']);
 
         return response()->json([
-            'success' => true,
-            'message' => 'Discovery sweep finished',
+            'success' => $completed,
+            'message' => $completed
+                ? ($isSimulation ? 'LOCAL SIMULATION: discovery sweep finished.' : 'Discovery sweep finished.')
+                : ($job->error_message ?: 'Device discovery could not be completed.'),
             'job' => $job,
-        ]);
+        ], $completed ? 200 : 503);
     }
 
     /**

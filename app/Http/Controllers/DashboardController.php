@@ -15,6 +15,7 @@ use App\Models\Tenant;
 use App\Services\AI\AIOperationsAssistant;
 use App\Services\RouterUnlock\RouterUnlockEntitlementService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
 {
@@ -25,8 +26,10 @@ class DashboardController extends Controller
         $totalClients = Client::count();
         $activeClients = Client::where('status', 'active')->count();
         $suspendedClients = Client::where('status', 'suspended')->count();
-        $expiringClients = Client::where('status', 'expired')
-            ->orWhereBetween('current_cycle_end', [now(), now()->addDays(3)])
+        $expiringClients = Client::where(function ($query) {
+            $query->where('status', 'expired')
+                ->orWhereBetween('current_cycle_end', [now(), now()->addDays(3)]);
+        })
             ->count();
         $overdueClients = Client::where('status', 'overdue')->orWhere('status', 'expired')->count();
 
@@ -43,34 +46,69 @@ class DashboardController extends Controller
         $openTickets = SupportTicket::whereIn('status', ['open', 'in_progress'])->count();
 
         // Revenue Breakdown
-        $allPayments = Payment::where('status', 'completed')->get();
-        $totalRevenue = $allPayments->sum('amount');
-        
-        $mpesaTotal = $allPayments->filter(fn($p) => str_contains(strtolower($p->payment_method ?? ''), 'mpesa'))->sum('amount');
-        $cardTotal = $allPayments->filter(fn($p) => str_contains(strtolower($p->payment_method ?? ''), 'card'))->sum('amount');
-        $cashTotal = $totalRevenue - $mpesaTotal - $cardTotal;
-        if ($cashTotal < 0) $cashTotal = 0;
-        if ($totalRevenue == 0) {
-            $mpesaTotal = 185400;
-            $cardTotal = 42100;
-            $cashTotal = 15300;
-            $totalRevenue = $mpesaTotal + $cardTotal + $cashTotal;
-        }
-
-        $mpesaShare = $totalRevenue > 0 ? round(($mpesaTotal / $totalRevenue) * 100, 1) : 76.4;
-        $cardShare = $totalRevenue > 0 ? round(($cardTotal / $totalRevenue) * 100, 1) : 17.3;
-        $cashShare = $totalRevenue > 0 ? round(($cashTotal / $totalRevenue) * 100, 1) : 6.3;
-
-        $monthlyRevenue = Payment::where('status', 'completed')
-            ->whereMonth('paid_at', now()->month)
+        $completedPayments = Payment::where('status', 'completed');
+        $totalRevenue = (float) (clone $completedPayments)->sum('amount');
+        $mpesaTotal = (float) (clone $completedPayments)
+            ->whereRaw("LOWER(COALESCE(payment_method, '')) LIKE ?", ['%mpesa%'])
             ->sum('amount');
-        if ($monthlyRevenue == 0) {
-            $monthlyRevenue = $totalRevenue;
+        $cardTotal = (float) (clone $completedPayments)
+            ->whereRaw("LOWER(COALESCE(payment_method, '')) LIKE ?", ['%card%'])
+            ->sum('amount');
+        $cashTotal = max(0, $totalRevenue - $mpesaTotal - $cardTotal);
+
+        $mpesaShare = $totalRevenue > 0 ? round(($mpesaTotal / $totalRevenue) * 100, 1) : 0;
+        $cardShare = $totalRevenue > 0 ? round(($cardTotal / $totalRevenue) * 100, 1) : 0;
+        $cashShare = $totalRevenue > 0 ? round(($cashTotal / $totalRevenue) * 100, 1) : 0;
+
+        $currentMonthStart = now()->startOfMonth();
+        $currentMonthEnd = now()->endOfMonth();
+        $previousMonthStart = $currentMonthStart->copy()->subMonth();
+        $previousMonthEnd = $currentMonthStart->copy()->subSecond();
+        $monthlyRevenue = (float) (clone $completedPayments)
+            ->whereBetween('paid_at', [$currentMonthStart, $currentMonthEnd])
+            ->sum('amount');
+        $previousMonthRevenue = (float) (clone $completedPayments)
+            ->whereBetween('paid_at', [$previousMonthStart, $previousMonthEnd])
+            ->sum('amount');
+        $monthlyRevenueChange = $previousMonthRevenue > 0
+            ? round((($monthlyRevenue - $previousMonthRevenue) / $previousMonthRevenue) * 100, 1)
+            : null;
+
+        $monthExpression = match (DB::connection()->getDriverName()) {
+            'pgsql' => "TO_CHAR(paid_at, 'YYYY-MM')",
+            'mysql' => "DATE_FORMAT(paid_at, '%Y-%m')",
+            default => "strftime('%Y-%m', paid_at)",
+        };
+        $monthlyPaymentRows = (clone $completedPayments)
+            ->whereBetween('paid_at', [$currentMonthStart->copy()->subMonths(5), $currentMonthEnd])
+            ->selectRaw("{$monthExpression} AS month_key")
+            ->selectRaw(
+                "SUM(CASE WHEN LOWER(COALESCE(payment_method, '')) LIKE ? THEN amount ELSE 0 END) AS mpesa_total,
+                 SUM(CASE WHEN LOWER(COALESCE(payment_method, '')) LIKE ? THEN amount ELSE 0 END) AS card_total,
+                 SUM(CASE WHEN LOWER(COALESCE(payment_method, '')) NOT LIKE ? AND LOWER(COALESCE(payment_method, '')) NOT LIKE ? THEN amount ELSE 0 END) AS cash_total",
+                ['%mpesa%', '%card%', '%mpesa%', '%card%']
+            )
+            ->groupByRaw($monthExpression)
+            ->get()
+            ->keyBy('month_key');
+
+        $monthlyRevenueLabels = [];
+        $monthlyRevenueSeries = ['mpesa' => [], 'card' => [], 'cash' => []];
+        $firstMonth = $currentMonthStart->copy()->subMonths(5);
+        for ($offset = 0; $offset < 6; $offset++) {
+            $month = $firstMonth->copy()->addMonths($offset);
+            $monthRow = $monthlyPaymentRows->get($month->format('Y-m'));
+            $monthlyRevenueLabels[] = $month->format('M');
+            $monthlyRevenueSeries['mpesa'][] = (float) ($monthRow->mpesa_total ?? 0);
+            $monthlyRevenueSeries['card'][] = (float) ($monthRow->card_total ?? 0);
+            $monthlyRevenueSeries['cash'][] = (float) ($monthRow->cash_total ?? 0);
         }
 
-        $pendingInvoicesAmount = Invoice::where('status', 'unpaid')
-            ->orWhere('status', 'partially_paid')
-            ->sum('total_amount') - Invoice::where('status', 'partially_paid')->sum('paid_amount');
+        $pendingInvoices = Invoice::whereIn('status', ['unpaid', 'partially_paid'])->first([
+            DB::raw('COALESCE(SUM(total_amount), 0) AS total_amount'),
+            DB::raw('COALESCE(SUM(paid_amount), 0) AS paid_amount'),
+        ]);
+        $pendingInvoicesAmount = max(0, (float) $pendingInvoices->total_amount - (float) $pendingInvoices->paid_amount);
 
         // Recent Activity Lists
         $recentTickets = SupportTicket::with('client')
@@ -97,7 +135,7 @@ class DashboardController extends Controller
                 'type' => 'MikroTik RouterOS',
                 'ip_address' => $m->ip_address,
                 'status' => $m->is_online ? 'online' : 'offline',
-                'model' => $m->model ?? 'CCR2004-16G-2S+',
+                'model' => $m->model,
             ]);
         }
         foreach ($olts as $o) {
@@ -107,7 +145,7 @@ class DashboardController extends Controller
                 'type' => 'Smart GPON OLT',
                 'ip_address' => $o->ip_address,
                 'status' => $o->is_online ? 'online' : 'offline',
-                'model' => $o->model ?? 'Huawei MA5800',
+                'model' => $o->model,
             ]);
         }
 
@@ -143,6 +181,9 @@ class DashboardController extends Controller
             'openTickets',
             'totalRevenue',
             'monthlyRevenue',
+            'monthlyRevenueChange',
+            'monthlyRevenueLabels',
+            'monthlyRevenueSeries',
             'mpesaTotal',
             'cardTotal',
             'cashTotal',

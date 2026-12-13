@@ -7,7 +7,9 @@ use App\Models\Invoice;
 use App\Models\PaymentGateway;
 use App\Services\Payments\Contracts\PaymentProviderAdapterInterface;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
 
 class PesapalAdapter implements PaymentProviderAdapterInterface
 {
@@ -18,23 +20,30 @@ class PesapalAdapter implements PaymentProviderAdapterInterface
 
     public function verifyWebhookSignature(Request $request, ?PaymentGateway $gateway = null): bool
     {
-        if ($gateway && !empty($gateway->webhook_secret)) {
-            $sig = $request->header('X-Pesapal-Signature') ?? $request->header('X-Webhook-Signature');
-            if (!$sig) {
-                return false;
-            }
-            $expected = hash_hmac('sha256', $request->getContent(), $gateway->webhook_secret);
-            return hash_equals($expected, (string) $sig) || hash_equals($gateway->webhook_secret, (string) $sig);
+        $trackingId = (string) $request->input('OrderTrackingId', '');
+        $merchantReference = trim((string) $request->input('OrderMerchantReference', ''));
+        if (!$gateway || $trackingId === '' || $merchantReference === '') {
+            return false;
         }
 
-        return $request->has('OrderTrackingId') && $request->has('OrderMerchantReference');
+        $status = $this->queryTransactionStatus($trackingId, $gateway);
+        if (($status['verification_status'] ?? null) !== 'verified') {
+            return false;
+        }
+
+        $callbackAmount = $request->input('amount');
+        $callbackCurrency = $request->input('currency');
+
+        return hash_equals($merchantReference, (string) ($status['merchant_reference'] ?? ''))
+            && ($callbackAmount === null || (is_numeric($callbackAmount) && abs((float) $callbackAmount - (float) ($status['amount'] ?? 0)) < 0.01))
+            && ($callbackCurrency === null || strtoupper((string) $callbackCurrency) === strtoupper((string) ($status['currency'] ?? '')));
     }
 
     public function parseWebhookPayload(array $payload, ?PaymentGateway $gateway = null): array
     {
         $trackingId = $payload['OrderTrackingId'] ?? null;
         $merchantRef = $payload['OrderMerchantReference'] ?? null;
-        $status = strtoupper((string) ($payload['payment_status_description'] ?? $payload['status'] ?? 'COMPLETED'));
+        $status = strtoupper((string) ($payload['payment_status_description'] ?? $payload['status'] ?? ''));
 
         $verifiedStatus = match ($status) {
             'COMPLETED', 'PAID' => 'verified',
@@ -65,26 +74,94 @@ class PesapalAdapter implements PaymentProviderAdapterInterface
 
     public function initiatePayment(Client $client, float $amount, ?Invoice $invoice, PaymentGateway $gateway): array
     {
-        $trackingId = 'PPAL-' . strtoupper(Str::random(10));
-        $reference = $invoice?->invoice_number ?? $client->account_number;
-
         return [
-            'success'               => true,
-            'checkout_request_id'   => $trackingId,
-            'transaction_reference' => $reference,
-            'settlement_mode'       => 'provider_t_plus_1',
-            'message'               => 'Pesapal checkout initialized directly under ISP merchant account. Payment pending verification.',
+            'success' => false,
+            'message' => 'Pesapal checkout initiation is unavailable until the provider order and IPN configuration is validated.',
         ];
     }
 
     public function queryTransactionStatus(string $reference, PaymentGateway $gateway): array
     {
+        if (!preg_match('/^[A-Za-z0-9-]{1,128}$/', $reference)) {
+            return $this->pendingStatus($reference, 'Pesapal transaction identifier is invalid.');
+        }
+
+        $credentials = $gateway->credentials;
+        $consumerKey = trim((string) ($credentials['consumer_key'] ?? ''));
+        $consumerSecret = trim((string) ($credentials['consumer_secret'] ?? ''));
+        if ($consumerKey === '' || $consumerSecret === '') {
+            return $this->pendingStatus($reference, 'Pesapal API credentials are incomplete.');
+        }
+
+        try {
+            $baseUrl = $this->baseUrl($gateway);
+            $tokenResponse = Http::acceptJson()
+                ->connectTimeout(3)
+                ->timeout(8)
+                ->withOptions(['verify' => true, 'allow_redirects' => false])
+                ->post($baseUrl . '/api/Auth/RequestToken', [
+                    'consumer_key' => $consumerKey,
+                    'consumer_secret' => $consumerSecret,
+                ]);
+            $token = $tokenResponse->json('token');
+            if (!$tokenResponse->successful() || !is_string($token) || $token === '') {
+                return $this->pendingStatus($reference, 'Pesapal authentication did not return an access token.');
+            }
+
+            $response = Http::acceptJson()
+                ->withToken($token)
+                ->connectTimeout(3)
+                ->timeout(8)
+                ->withOptions(['verify' => true, 'allow_redirects' => false])
+                ->get($baseUrl . '/api/Transactions/GetTransactionStatus', [
+                    'orderTrackingId' => $reference,
+                ]);
+            $result = $response->json();
+            $statusDescription = strtoupper(trim((string) ($result['payment_status_description'] ?? '')));
+            $merchantReference = trim((string) ($result['merchant_reference'] ?? ''));
+            $amount = $result['amount'] ?? null;
+            $currency = $result['currency'] ?? null;
+            $verified = $response->successful()
+                && (int) ($result['status_code'] ?? 0) === 1
+                && in_array($statusDescription, ['COMPLETED', 'PAID'], true)
+                && is_numeric($amount)
+                && (float) $amount > 0
+                && is_string($currency)
+                && $currency !== ''
+                && $merchantReference !== '';
+
+            return [
+                'success' => $verified,
+                'reference' => $reference,
+                'verification_status' => $verified ? 'verified' : 'pending_verification',
+                'settlement_status' => $verified ? 'pending_provider_settlement' : 'pending_settlement',
+                'merchant_reference' => $merchantReference ?: null,
+                'amount' => is_numeric($amount) ? (float) $amount : null,
+                'currency' => is_string($currency) ? strtoupper($currency) : null,
+                'external_transaction_id' => $result['confirmation_code'] ?? null,
+                'provider_message' => $verified
+                    ? 'Pesapal confirmed the transaction status.'
+                    : 'Pesapal has not returned authoritative completed transaction details.',
+            ];
+        } catch (ConnectionException|RuntimeException) {
+            return $this->pendingStatus($reference, 'Pesapal status verification is temporarily unavailable.');
+        }
+    }
+
+    private function baseUrl(PaymentGateway $gateway): string
+    {
+        return $gateway->is_sandbox
+            ? 'https://cybqa.pesapal.com/pesapalv3'
+            : 'https://pay.pesapal.com/v3';
+    }
+
+    private function pendingStatus(string $reference, string $message): array
+    {
         return [
-            'success'             => true,
-            'reference'           => $reference,
-            'verification_status' => 'verified',
-            'settlement_status'   => 'pending_provider_settlement',
-            'provider_message'    => 'Verified via Pesapal GetTransactionStatus API v3 (Settlement T+1 to ISP Bank/M-Pesa)',
+            'success' => false,
+            'reference' => $reference,
+            'verification_status' => 'pending_verification',
+            'provider_message' => $message,
         ];
     }
 

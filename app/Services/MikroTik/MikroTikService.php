@@ -5,15 +5,35 @@ namespace App\Services\MikroTik;
 use App\Models\BillingPlan;
 use App\Models\Client;
 use App\Models\MikroTikDevice;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class MikroTikService
 {
+    public function __construct(private RouterOsRestClient $routerOsRestClient) {}
+
     /**
-     * Test connection to MikroTik router (RouterOS v7 API / REST / simulation fallback)
+     * Test an authenticated, read-only RouterOS v7 HTTPS REST connection.
      */
     public function testConnection(MikroTikDevice $device): array
     {
+        $ip = $this->isAllowedRouterAddress($device->ip_address);
+        $port = filter_var($device->api_port, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1, 'max_range' => 65535],
+        ]);
+        $allowedPorts = config('services.mikrotik.allowed_api_ports', [443]);
+        if (
+            !$ip
+            || $port === false
+            || !in_array((int) $port, array_map('intval', $allowedPorts), true)
+        ) {
+            return [
+                'success' => false,
+                'message' => 'Connection refused: router address or API port is invalid, reserved, or not approved.',
+            ];
+        }
+
         if (!$device->is_online && $device->last_error === 'SIMULATED_OUTAGE') {
             return [
                 'success' => false,
@@ -21,7 +41,8 @@ class MikroTikService
             ];
         }
 
-        $isSimulated = (str_starts_with($device->ip_address, '192.168.') || str_starts_with($device->ip_address, '10.') || $device->ip_address === '127.0.0.1');
+        $isSimulated = app()->environment(['local', 'testing'])
+            && (str_starts_with($device->ip_address, '192.168.') || str_starts_with($device->ip_address, '10.') || $device->ip_address === '127.0.0.1');
 
         if ($isSimulated) {
             $device->update([
@@ -34,12 +55,12 @@ class MikroTikService
                 'model'              => $device->model ?: 'CCR2004-16G-2S+',
                 'identity'           => $device->identity ?: 'Smartoh-Core-Router',
                 'last_synced_at'     => now(),
-                'last_error'         => null,
+                'last_error'         => 'LOCAL_SIMULATION',
             ]);
 
             return [
                 'success'  => true,
-                'message'  => "Successfully connected to RouterOS {$device->routeros_version} on {$device->ip_address}:{$device->api_port}",
+                'message'  => "Local simulation succeeded for {$device->ip_address}:{$device->api_port}. No router was contacted.",
                 'identity' => $device->identity,
                 'model'    => $device->model,
                 'version'  => $device->routeros_version,
@@ -47,20 +68,77 @@ class MikroTikService
             ];
         }
 
-        try {
-            $socket = @fsockopen($device->ip_address, $device->api_port, $errno, $errstr, 2.0);
-            if ($socket) {
-                fclose($socket);
-                $device->update(['is_online' => true, 'last_synced_at' => now(), 'last_error' => null]);
-                return ['success' => true, 'message' => "Port {$device->api_port} open and reachable on {$device->ip_address}"];
-            } else {
-                $device->update(['is_online' => false, 'last_error' => $errstr]);
-                return ['success' => false, 'message' => "Connection failed: {$errstr} (code {$errno})"];
-            }
-        } catch (\Exception $e) {
-            $device->update(['is_online' => false, 'last_error' => $e->getMessage()]);
-            return ['success' => false, 'message' => $e->getMessage()];
+        if (app()->environment('testing')) {
+            return [
+                'success' => false,
+                'message' => 'Router connections are disabled during automated tests.',
+            ];
         }
+
+        if (!config('services.mikrotik.live_readonly_enabled')) {
+            return [
+                'success' => false,
+                'message' => 'Live RouterOS read-only integration is disabled pending management-network validation.',
+            ];
+        }
+
+        try {
+            $identity = $this->routerOsRestClient->read($device, 'system/identity')[0] ?? [];
+            $resource = $this->routerOsRestClient->read($device, 'system/resource')[0] ?? [];
+            if (empty($identity['name']) || empty($resource['version'])) {
+                throw new RuntimeException('RouterOS identity or resource information is unavailable.');
+            }
+
+            $device->update([
+                'is_online' => true,
+                'identity' => $identity['name'],
+                'model' => $resource['board-name'] ?? $device->model,
+                'routeros_version' => $resource['version'],
+                'cpu_load' => $this->numericValue($resource['cpu-load'] ?? null) ?? $device->cpu_load,
+                'free_memory_bytes' => $this->parseByteValue($resource['free-memory'] ?? null) ?? $device->free_memory_bytes,
+                'total_memory_bytes' => $this->parseByteValue($resource['total-memory'] ?? null) ?? $device->total_memory_bytes,
+                'uptime_seconds' => $this->parseUptime($resource['uptime'] ?? null) ?? $device->uptime_seconds,
+                'last_synced_at' => now(),
+                'last_error' => null,
+            ]);
+
+            return [
+                'success' => true,
+                'message' => "Authenticated read-only RouterOS HTTPS REST connection succeeded for {$device->name}.",
+                'identity' => $device->identity,
+                'model' => $device->model,
+                'version' => $device->routeros_version,
+                'cpu_load' => $device->cpu_load . '%',
+            ];
+        } catch (RuntimeException $exception) {
+            Log::warning('RouterOS read-only connection failed.', [
+                'tenant_id' => $device->tenant_id,
+                'device_id' => $device->id,
+                'exception' => $exception::class,
+            ]);
+            $device->update(['is_online' => false, 'last_error' => $exception->getMessage()]);
+
+            return ['success' => false, 'message' => $exception->getMessage()];
+        }
+    }
+
+    private function isAllowedRouterAddress(string $address): bool
+    {
+        $ip = filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_RES_RANGE);
+        if ($ip === false) {
+            return false;
+        }
+
+        $packedIp = inet_pton($ip);
+        if ($packedIp === false) {
+            return false;
+        }
+
+        if (strlen($packedIp) === 4) {
+            return ord($packedIp[0]) < 224;
+        }
+
+        return ord($packedIp[0]) !== 0xff;
     }
 
     /**
@@ -530,12 +608,200 @@ class MikroTikService
      */
     public function getInterfaces(MikroTikDevice $device): array
     {
-        return [
-            ['name' => 'ether1-WAN', 'type' => 'ether', 'running' => true, 'rx_rate' => '142.5 Mbps', 'tx_rate' => '89.2 Mbps', 'mac' => '48:8F:5A:12:00:01'],
-            ['name' => 'ether2-LAN-Core', 'type' => 'ether', 'running' => true, 'rx_rate' => '87.1 Mbps', 'tx_rate' => '139.8 Mbps', 'mac' => '48:8F:5A:12:00:02'],
-            ['name' => 'vlan100-PPPoE', 'type' => 'vlan', 'running' => true, 'rx_rate' => '65.4 Mbps', 'tx_rate' => '112.3 Mbps', 'mac' => '48:8F:5A:12:00:02'],
-            ['name' => 'vlan200-Hotspot', 'type' => 'vlan', 'running' => true, 'rx_rate' => '18.2 Mbps', 'tx_rate' => '24.5 Mbps', 'mac' => '48:8F:5A:12:00:02'],
-            ['name' => 'sfp-plus1-FiberUplink', 'type' => 'sfp-sfpplus', 'running' => true, 'rx_rate' => '320.1 Mbps', 'tx_rate' => '210.4 Mbps', 'mac' => '48:8F:5A:12:00:05'],
+        if (app()->environment(['local', 'testing'])) {
+            return [
+                ['name' => 'ether1-WAN', 'type' => 'ether', 'running' => true, 'rx_rate' => '142.5 Mbps', 'tx_rate' => '89.2 Mbps', 'mac' => '48:8F:5A:12:00:01'],
+                ['name' => 'ether2-LAN-Core', 'type' => 'ether', 'running' => true, 'rx_rate' => '87.1 Mbps', 'tx_rate' => '139.8 Mbps', 'mac' => '48:8F:5A:12:00:02'],
+                ['name' => 'vlan100-PPPoE', 'type' => 'vlan', 'running' => true, 'rx_rate' => '65.4 Mbps', 'tx_rate' => '112.3 Mbps', 'mac' => '48:8F:5A:12:00:02'],
+                ['name' => 'vlan200-Hotspot', 'type' => 'vlan', 'running' => true, 'rx_rate' => '18.2 Mbps', 'tx_rate' => '24.5 Mbps', 'mac' => '48:8F:5A:12:00:02'],
+                ['name' => 'sfp-plus1-FiberUplink', 'type' => 'sfp-sfpplus', 'running' => true, 'rx_rate' => '320.1 Mbps', 'tx_rate' => '210.4 Mbps', 'mac' => '48:8F:5A:12:00:05'],
+            ];
+        }
+
+        if (!config('services.mikrotik.live_readonly_enabled')) {
+            Log::info('RouterOS interface telemetry is disabled pending management-network validation.', [
+                'tenant_id' => $device->tenant_id,
+                'device_id' => $device->id,
+            ]);
+
+            return [];
+        }
+
+        try {
+            $resource = $this->routerOsRestClient->read($device, 'system/resource')[0] ?? [];
+            $interfaces = $this->routerOsRestClient->read($device, 'interface');
+            $this->updateRouterResource($device, $resource);
+
+            return $this->calculateInterfaceRates($device, $interfaces);
+        } catch (RuntimeException $exception) {
+            Log::warning('RouterOS interface telemetry request failed.', [
+                'tenant_id' => $device->tenant_id,
+                'device_id' => $device->id,
+                'exception' => $exception::class,
+            ]);
+            $device->update([
+                'is_online' => false,
+                'last_error' => $exception->getMessage(),
+            ]);
+
+            return [];
+        }
+    }
+
+    /**
+     * Collect only read-only RouterOS data used by device discovery.
+     *
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    public function collectReadOnlySnapshot(MikroTikDevice $device): array
+    {
+        if (app()->environment(['local', 'testing'])) {
+            return [];
+        }
+        if (!config('services.mikrotik.live_readonly_enabled')) {
+            throw new RuntimeException('Live RouterOS discovery is disabled pending management-network validation.');
+        }
+
+        $menus = [
+            'identity' => 'system/identity',
+            'resource' => 'system/resource',
+            'interfaces' => 'interface',
+            'neighbors' => 'ip/neighbor',
+            'arp' => 'ip/arp',
+            'leases' => 'ip/dhcp-server/lease',
+            'bridge_hosts' => 'interface/bridge/host',
+            'ppp_active' => 'ppp/active',
+            'hotspot_active' => 'ip/hotspot/active',
         ];
+
+        $snapshot = [];
+        try {
+            foreach ($menus as $key => $menu) {
+                $snapshot[$key] = $this->routerOsRestClient->read($device, $menu);
+            }
+        } catch (RuntimeException $exception) {
+            $device->update([
+                'is_online' => false,
+                'last_error' => $exception->getMessage(),
+            ]);
+
+            throw $exception;
+        }
+
+        $this->updateRouterResource($device, $snapshot['resource'][0] ?? []);
+        if (!empty($snapshot['identity'][0]['name'])) {
+            $device->update(['identity' => $snapshot['identity'][0]['name']]);
+        }
+
+        return $snapshot;
+    }
+
+    private function updateRouterResource(MikroTikDevice $device, array $resource): void
+    {
+        $device->update([
+            'is_online' => true,
+            'cpu_load' => $this->numericValue($resource['cpu-load'] ?? null) ?? $device->cpu_load,
+            'free_memory_bytes' => $this->parseByteValue($resource['free-memory'] ?? null) ?? $device->free_memory_bytes,
+            'total_memory_bytes' => $this->parseByteValue($resource['total-memory'] ?? null) ?? $device->total_memory_bytes,
+            'uptime_seconds' => $this->parseUptime($resource['uptime'] ?? null) ?? $device->uptime_seconds,
+            'routeros_version' => $resource['version'] ?? $device->routeros_version,
+            'model' => $resource['board-name'] ?? $device->model,
+            'last_synced_at' => now(),
+            'last_error' => null,
+        ]);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $interfaces
+     * @return array<int, array<string, mixed>>
+     */
+    private function calculateInterfaceRates(MikroTikDevice $device, array $interfaces): array
+    {
+        $cacheKey = "mikrotik:telemetry:{$device->tenant_id}:{$device->id}:interfaces";
+        $now = microtime(true);
+        $previous = Cache::get($cacheKey);
+        $previousByName = is_array($previous['interfaces'] ?? null) ? $previous['interfaces'] : [];
+        $elapsed = isset($previous['sampled_at']) ? $now - (float) $previous['sampled_at'] : 0;
+        $currentByName = [];
+        $result = [];
+
+        foreach ($interfaces as $interface) {
+            $name = (string) ($interface['name'] ?? '');
+            if ($name === '') {
+                continue;
+            }
+
+            $rxBytes = $this->numericValue($interface['rx-byte'] ?? null);
+            $txBytes = $this->numericValue($interface['tx-byte'] ?? null);
+            $currentByName[$name] = ['rx' => $rxBytes, 'tx' => $txBytes];
+
+            $old = $previousByName[$name] ?? null;
+            $warmingUp = !$old || $elapsed <= 0 || $rxBytes === null || $txBytes === null
+                || !is_numeric($old['rx'] ?? null) || !is_numeric($old['tx'] ?? null)
+                || $rxBytes < (float) $old['rx'] || $txBytes < (float) $old['tx'];
+            $rxRate = $warmingUp ? null : (($rxBytes - (float) $old['rx']) * 8 / $elapsed / 1_000_000);
+            $txRate = $warmingUp ? null : (($txBytes - (float) $old['tx']) * 8 / $elapsed / 1_000_000);
+
+            $result[] = [
+                'name' => $name,
+                'type' => $interface['type'] ?? 'unknown',
+                'running' => filter_var($interface['running'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                'mac' => $interface['mac-address'] ?? null,
+                'rx_rate_mbps' => $rxRate === null ? null : round($rxRate, 3),
+                'tx_rate_mbps' => $txRate === null ? null : round($txRate, 3),
+                'rx_rate' => $rxRate === null ? 'Warming up' : $this->formatRate($rxRate),
+                'tx_rate' => $txRate === null ? 'Warming up' : $this->formatRate($txRate),
+                'status' => $warmingUp ? 'warming_up' : 'available',
+            ];
+        }
+
+        Cache::put($cacheKey, ['sampled_at' => $now, 'interfaces' => $currentByName], now()->addSeconds(60));
+
+        return $result;
+    }
+
+    private function numericValue(mixed $value): ?float
+    {
+        return is_numeric($value) ? (float) $value : null;
+    }
+
+    private function parseByteValue(mixed $value): ?int
+    {
+        if (is_numeric($value)) {
+            return (int) $value;
+        }
+        if (!is_string($value) || !preg_match('/^\s*(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB|TiB)?\s*$/i', $value, $matches)) {
+            return null;
+        }
+
+        $power = match (strtolower($matches[2] ?? 'b')) {
+            'kib' => 1,
+            'mib' => 2,
+            'gib' => 3,
+            'tib' => 4,
+            default => 0,
+        };
+
+        return (int) round((float) $matches[1] * (1024 ** $power));
+    }
+
+    private function parseUptime(mixed $value): ?int
+    {
+        if (!is_string($value) || !preg_match_all('/(\d+)([wdhms])/', $value, $matches, PREG_SET_ORDER)) {
+            return null;
+        }
+
+        $seconds = 0;
+        $multipliers = ['w' => 604800, 'd' => 86400, 'h' => 3600, 'm' => 60, 's' => 1];
+        foreach ($matches as $match) {
+            $seconds += (int) $match[1] * $multipliers[$match[2]];
+        }
+
+        return $seconds > 0 ? $seconds : null;
+    }
+
+    private function formatRate(float $megabits): string
+    {
+        return number_format($megabits, 3) . ' Mbps';
     }
 }

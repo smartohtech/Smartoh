@@ -6,6 +6,7 @@ use App\Models\BillingPlan;
 use App\Models\Client;
 use App\Models\Tenant;
 use App\Models\User;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class SmartohSystemTest extends TestCase
@@ -17,7 +18,7 @@ class SmartohSystemTest extends TestCase
             'status' => 'active',
         ]);
 
-        return User::where('role', 'super_admin')->first() 
+        return User::where('role', 'super_admin')->first()
             ?? User::first()
             ?? User::create([
                 'name' => 'Super Admin',
@@ -27,6 +28,17 @@ class SmartohSystemTest extends TestCase
                 'tenant_id' => $tenant->id,
                 'is_approved' => true,
             ]);
+    }
+
+    private function createTestClient(string $accountNumber): Client
+    {
+        return Client::create([
+            'tenant_id' => Tenant::firstOrFail()->id,
+            'name' => 'System Test Subscriber',
+            'account_number' => $accountNumber,
+            'phone' => '254700000111',
+            'status' => 'active',
+        ]);
     }
 
     public function test_login_page_renders_successfully(): void
@@ -42,7 +54,7 @@ class SmartohSystemTest extends TestCase
 
         $response = $this->actingAs($user)->get('/dashboard');
         $response->assertStatus(200);
-        $response->assertSee('Operations Command');
+        $response->assertSee('Network Devices');
         $response->assertSee('Subscribers');
     }
 
@@ -58,15 +70,11 @@ class SmartohSystemTest extends TestCase
     public function test_client_details_page_renders(): void
     {
         $user = $this->getSuperAdmin();
-        $client = Client::first();
+        $client = $this->createTestClient('SYSTEM-DETAIL-01');
 
-        if ($client) {
-            $response = $this->actingAs($user)->get('/clients/' . $client->id);
-            $response->assertStatus(200);
-            $response->assertSee($client->name);
-        } else {
-            $this->markTestSkipped('No clients found in test database.');
-        }
+        $response = $this->actingAs($user)->get('/clients/'.$client->id);
+        $response->assertStatus(200);
+        $response->assertSee($client->name);
     }
 
     public function test_billing_plans_page_renders(): void
@@ -99,19 +107,21 @@ class SmartohSystemTest extends TestCase
     public function test_mpesa_stk_push_flow(): void
     {
         $user = $this->getSuperAdmin();
-        $client = Client::first();
+        $client = $this->createTestClient('SYSTEM-PAYMENT-01');
 
-        if ($client) {
-            $response = $this->actingAs($user)->post('/billing/payments/stk-push', [
-                'client_id' => $client->id,
-                'amount' => 1500,
-                'phone' => '254712345678',
-            ]);
+        $response = $this->actingAs($user)->post('/billing/payments/stk-push', [
+            'client_id' => $client->id,
+            'amount' => 1500,
+            'phone' => '254712345678',
+        ]);
 
-            $response->assertSessionHas('success');
-        } else {
-            $this->markTestSkipped('No clients found.');
-        }
+        $response->assertSessionHas('success');
+        $this->assertDatabaseHas('payments', [
+            'client_id' => $client->id,
+            'amount' => 1500,
+            'status' => 'pending',
+        ]);
+        Http::assertNothingSent();
     }
 
     public function test_vouchers_generation_and_listing(): void
@@ -212,7 +222,23 @@ class SmartohSystemTest extends TestCase
 
     public function test_subscriber_portal_renders(): void
     {
-        $user = $this->getSuperAdmin();
+        $admin = $this->getSuperAdmin();
+        $tenant = $admin->tenant;
+        $client = Client::create([
+            'tenant_id' => $tenant->id,
+            'name' => 'Portal Test Subscriber',
+            'account_number' => 'PORTAL-TEST-01',
+            'phone' => '254700000111',
+            'status' => 'active',
+        ]);
+        $user = User::create([
+            'tenant_id' => $tenant->id,
+            'client_id' => $client->id,
+            'name' => 'Portal Test Subscriber',
+            'email' => 'portal-test-subscriber@smartoh.test',
+            'password' => bcrypt('password'),
+            'role' => 'client',
+        ]);
 
         $response = $this->actingAs($user)->get('/portal');
         $response->assertStatus(200);

@@ -12,6 +12,7 @@ class SupportTicketsFeatureTest extends TestCase
     protected \App\Models\Tenant $tenant;
     protected User $user;
     protected Client $client;
+    protected SupportTicket $ticket;
 
     protected function setUp(): void
     {
@@ -38,6 +39,17 @@ class SupportTicketsFeatureTest extends TestCase
             'phone' => '254700000000',
             'account_number' => 'ACC-9999',
             'status' => 'active',
+        ]);
+
+        $this->ticket = SupportTicket::create([
+            'tenant_id' => $this->tenant->id,
+            'client_id' => $this->client->id,
+            'assigned_user_id' => $this->user->id,
+            'ticket_number' => 'TCK-TEST-' . uniqid(),
+            'subject' => 'Test subscriber connectivity issue',
+            'category' => 'no_internet',
+            'priority' => 'high',
+            'status' => 'open',
         ]);
     }
 
@@ -85,7 +97,7 @@ class SupportTicketsFeatureTest extends TestCase
     public function test_staff_can_view_ticket_and_post_reply(): void
     {
         $user = $this->getSuperAdmin();
-        $ticket = SupportTicket::first();
+        $ticket = $this->ticket;
 
         $viewResponse = $this->actingAs($user)->get('/tickets/' . $ticket->id);
         $viewResponse->assertStatus(200);
@@ -107,7 +119,7 @@ class SupportTicketsFeatureTest extends TestCase
     public function test_staff_can_mark_ticket_resolved(): void
     {
         $user = $this->getSuperAdmin();
-        $ticket = SupportTicket::first();
+        $ticket = $this->ticket;
 
         $response = $this->actingAs($user)->post('/tickets/' . $ticket->id . '/status', [
             'status' => 'resolved',

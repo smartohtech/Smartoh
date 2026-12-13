@@ -52,6 +52,18 @@ return [
         'geocoder_rate_limit'    => (int) env('SMARTOH_GEOCODER_RATE_LIMIT_PER_MIN', 30),
     ],
 
+    'noc_telemetry' => [
+        'poll_interval_ms' => (int) env('NOC_TELEMETRY_POLL_INTERVAL_MS', 15000),
+    ],
+
+    'mikrotik' => [
+        'live_readonly_enabled' => (bool) env('MIKROTIK_LIVE_READONLY_ENABLED', false),
+        'allowed_api_ports' => array_values(array_unique(array_filter(
+            array_map(static fn ($port) => (int) trim($port), explode(',', env('MIKROTIK_ALLOWED_API_PORTS', '443'))),
+            static fn ($port) => $port >= 1 && $port <= 65535
+        ))),
+    ],
+
     'supabase' => [
         'url'              => env('SUPABASE_URL', env('VITE_SUPABASE_URL', '')),
         'anon_key'         => env('SUPABASE_ANON_KEY', env('VITE_SUPABASE_ANON_KEY', '')),

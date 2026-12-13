@@ -1,9 +1,14 @@
 import './bootstrap';
 import './auth';
 import Alpine from 'alpinejs';
-import Chart from 'chart.js/auto';
 
 window.Alpine = Alpine;
-window.Chart = Chart;
 
-Alpine.start();
+if (document.querySelector('canvas')) {
+    import('chart.js/auto').then(({ default: Chart }) => {
+        window.Chart = Chart;
+        Alpine.start();
+    });
+} else {
+    Alpine.start();
+}

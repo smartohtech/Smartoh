@@ -12,9 +12,32 @@ use App\Services\MikroTik\MikroTikService;
 use App\Services\UDIE\CapabilityEngine;
 use App\Services\UDIE\DeviceIntelligenceService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class NetworkController extends Controller
 {
+    private const NETWORK_ADMIN_ROLES = ['super_admin', 'isp_admin', 'tenant_admin', 'network_admin', 'noc_engineer'];
+
+    private function authorizeNetworkAdministration(?int $resourceTenantId = null): int
+    {
+        $user = auth()->user();
+        abort_unless($user && $user->hasRole(...self::NETWORK_ADMIN_ROLES), 403);
+
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) ($user->tenant_id ?? 0);
+        abort_unless($tenantId > 0, 403, 'Select an ISP tenant before managing network devices.');
+
+        if (!$user->isSuperAdmin() && $tenantId !== (int) $user->tenant_id) {
+            abort(403, 'Cross-tenant network administration is not allowed.');
+        }
+        if ($resourceTenantId !== null && $resourceTenantId !== $tenantId) {
+            abort(404);
+        }
+
+        return $tenantId;
+    }
+
     public function mikrotik(MikroTikService $mikrotik, DeviceIntelligenceService $intelligence, CapabilityEngine $capabilityEngine)
     {
         $tenantId = app()->bound('current_tenant_id') ? (int) app('current_tenant_id') : (int) (auth()->user()?->tenant_id ?? 1);
@@ -26,6 +49,7 @@ class NetworkController extends Controller
         // Sample interfaces for active router view
         $activeRouter = $routers->first();
         $interfaces = $activeRouter ? $mikrotik->getInterfaces($activeRouter) : [];
+        $interfacesAreSimulated = app()->environment(['local', 'testing']) && !empty($interfaces);
 
         $bgpPeers = BgpConfig::with('mikrotikDevice')->get();
         $ospfAreas = OspfConfig::with('mikrotikDevice')->get();
@@ -45,34 +69,39 @@ class NetworkController extends Controller
                 ];
             });
 
-        return view('network.mikrotik', compact('routers', 'sites', 'activeRouter', 'interfaces', 'bgpPeers', 'ospfAreas', 'hotspotDevices'));
+        return view('network.mikrotik', compact('routers', 'sites', 'activeRouter', 'interfaces', 'interfacesAreSimulated', 'bgpPeers', 'ospfAreas', 'hotspotDevices'));
     }
 
     public function storeRouter(Request $request)
     {
+        $tenantId = $this->authorizeNetworkAdministration();
+        $allowedApiPorts = config('services.mikrotik.allowed_api_ports', [443]);
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'ip_address' => 'required|string',
-            'api_port' => 'required|integer',
+            'ip_address' => 'required|ip',
+            'api_port' => ['required', 'integer', Rule::in($allowedApiPorts)],
             'api_username' => 'required|string',
             'api_password' => 'required|string',
-            'site_id' => 'nullable|exists:sites,id',
+            'site_id' => ['nullable', 'integer', Rule::exists('sites', 'id')->where('tenant_id', $tenantId)],
             'model' => 'nullable|string',
             'routeros_version' => 'nullable|string',
         ]);
 
         $device = MikroTikDevice::create([
+            'tenant_id' => $tenantId,
             'name' => $validated['name'],
             'ip_address' => $validated['ip_address'],
             'api_port' => $validated['api_port'],
             'api_username' => $validated['api_username'],
             'api_password_encrypted' => encrypt($validated['api_password']),
+            'use_ssl' => true,
             'site_id' => $validated['site_id'],
-            'model' => $validated['model'] ?: 'CCR2004-16G-2S+',
-            'routeros_version' => $validated['routeros_version'] ?: 'v7.16',
-            'is_online' => true,
-            'cpu_load' => 12,
-            'uptime_seconds' => 452100,
+            'model' => $validated['model'] ?: null,
+            'routeros_version' => $validated['routeros_version'] ?: null,
+            'is_online' => false,
+            'cpu_load' => 0,
+            'uptime_seconds' => 0,
         ]);
 
         return back()->with('success', "MikroTik Router '{$device->name}' enrolled successfully!");
@@ -80,12 +109,16 @@ class NetworkController extends Controller
 
     public function testConnection(MikroTikDevice $device, MikroTikService $mikrotik)
     {
+        $this->authorizeNetworkAdministration((int) $device->tenant_id);
+
         $res = $mikrotik->testConnection($device);
         return back()->with($res['success'] ? 'success' : 'error', $res['message']);
     }
 
     public function rebootRouter(MikroTikDevice $device, MikroTikService $mikrotik)
     {
+        $this->authorizeNetworkAdministration((int) $device->tenant_id);
+
         $mikrotik->reboot($device);
 
         AuditLog::create([
@@ -107,10 +140,7 @@ class NetworkController extends Controller
      */
     public function configureHotspot(Request $request, Device $device, CapabilityEngine $capabilityEngine)
     {
-        $tenantId = app()->bound('current_tenant_id') ? (int) app('current_tenant_id') : (int) (auth()->user()?->tenant_id ?? 0);
-        if (!auth()->user()?->isSuperAdmin() && (int) $device->tenant_id !== $tenantId) {
-            abort(403, 'Cross-tenant hotspot configuration denied.');
-        }
+        $this->authorizeNetworkAdministration((int) $device->tenant_id);
 
         $validated = $request->validate([
             'ssid'                => 'required|string|max:64',

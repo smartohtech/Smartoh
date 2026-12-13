@@ -13,8 +13,18 @@ class OltService
      */
     public function readOpticalPower(ONTDevice $ont): array
     {
-        $rx = $ont->rx_power_dbm ?? (float) (-18.0 - (rand(0, 80) / 10)); // e.g. -18.0 to -26.0 dBm
-        $tx = $ont->tx_power_dbm ?? (float) (2.1 + (rand(0, 10) / 10));
+        $rx = $ont->rx_power_dbm !== null ? (float) $ont->rx_power_dbm : null;
+        $tx = $ont->tx_power_dbm !== null ? (float) $ont->tx_power_dbm : null;
+
+        if ($rx === null) {
+            return [
+                'rx_power' => 'Not reported',
+                'tx_power' => $tx === null ? 'Not reported' : $tx . ' dBm',
+                'status' => 'unavailable',
+                'badge_color' => 'slate',
+                'is_healthy' => false,
+            ];
+        }
 
         // Signal Quality Categorization
         // Good: -15 to -24 dBm (Green)
@@ -31,17 +41,13 @@ class OltService
             $badgeColor = 'red';
         }
 
-        $ont->update([
-            'rx_power_dbm' => $rx,
-            'tx_power_dbm' => $tx,
-            'status' => ($status === 'critical' ? 'los' : 'online'),
-        ]);
+        $ont->update(['status' => ($status === 'critical' ? 'los' : 'online')]);
 
         // Feed optical OLT/ONU telemetry into the shared central Device Registry (preserving bridge vs route role)
         if ($ont->serial_number) {
             try {
                 app(\App\Services\UDIE\DiscoveryCoordinator::class)->ingestEvidence(new \App\Services\UDIE\Data\DeviceEvidenceData(
-                    tenantId: (int) ($ont->tenant_id ?: 1),
+                    tenantId: (int) $ont->tenant_id,
                     source: 'olt',
                     timestamp: now()->toIso8601String(),
                     serialNumber: $ont->serial_number,
@@ -67,7 +73,7 @@ class OltService
 
         return [
             'rx_power' => $rx . ' dBm',
-            'tx_power' => $tx . ' dBm',
+            'tx_power' => $tx === null ? 'Not reported' : $tx . ' dBm',
             'status' => $status,
             'badge_color' => $badgeColor,
             'is_healthy' => $status === 'normal',

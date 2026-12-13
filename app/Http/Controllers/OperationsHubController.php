@@ -146,9 +146,15 @@ class OperationsHubController extends Controller
             $request->user()
         );
 
+        if ($job->status === 'failed') {
+            return back()->with('error', $job->error_message ?: 'Device discovery could not be completed.');
+        }
+
+        $simulationLabel = app()->environment(['local', 'testing']) ? 'LOCAL SIMULATION: ' : '';
+
         return back()->with(
             'success',
-            "Authorized discovery complete ({$job->target_scope}): {$job->devices_discovered_count} device observation(s) processed without creating duplicate records."
+            "{$simulationLabel}Authorized discovery complete ({$job->target_scope}): {$job->devices_discovered_count} device observation(s) processed without creating duplicate records."
         );
     }
 

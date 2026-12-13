@@ -225,9 +225,12 @@ class BillingController extends Controller
         $invoice = Invoice::where('client_id', $client->id)->whereIn('status', ['unpaid', 'partially_paid', 'overdue'])->oldest('issue_date')->first();
 
         $result = $mpesa->initiateStkPush($client, (float) $request->amount, $invoice);
+        if (!$result['success']) {
+            return back()->with('error', $result['message']);
+        }
 
         // Optional sandbox callback trigger for testing when explicitly requested
-        if ($result['success'] && $request->boolean('simulate_instant_payment')) {
+        if ($result['success'] && $request->boolean('simulate_instant_payment') && app()->environment(['local', 'testing'])) {
             $mockCallback = [
                 'Body' => [
                     'stkCallback' => [

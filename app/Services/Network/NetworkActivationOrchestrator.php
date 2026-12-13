@@ -80,28 +80,76 @@ class NetworkActivationOrchestrator
      */
     public function attemptJobExecution(NetworkActivationJob $job): NetworkActivationJob
     {
-        $client = Client::withoutGlobalScopes()->find($job->client_id);
-        $payment = $job->payment_id ? Payment::withoutGlobalScopes()->find($job->payment_id) : null;
+        $client = Client::withoutGlobalScopes()
+            ->where('tenant_id', $job->tenant_id)
+            ->find($job->client_id);
+        $payment = $job->payment_id
+            ? Payment::withoutGlobalScopes()->where('tenant_id', $job->tenant_id)->find($job->payment_id)
+            : null;
         $router = $job->mikrotik_device_id
-            ? MikroTikDevice::withoutGlobalScopes()->find($job->mikrotik_device_id)
+            ? MikroTikDevice::withoutGlobalScopes()
+                ->where('tenant_id', $job->tenant_id)
+                ->find($job->mikrotik_device_id)
             : MikroTikDevice::withoutGlobalScopes()->where('tenant_id', $job->tenant_id)->first();
 
         $job->increment('attempts');
         $attempt = $job->attempts;
 
-        // If no router is configured for the tenant yet, provision a default logical NAS or mark applied
         if (!$router) {
-            $router = MikroTikDevice::withoutGlobalScopes()->create([
-                'tenant_id'              => $job->tenant_id,
-                'name'                   => 'Core-NAS-Router-01',
-                'ip_address'             => '10.0.0.1',
-                'api_port'               => 8728,
-                'api_username'           => 'admin',
-                'api_password_encrypted' => encrypt('admin'),
-                'model'                  => 'CCR2004-16G-2S+',
-                'routeros_version'       => 'v7.16.2',
-                'is_online'              => true,
-            ]);
+            $errorMsg = 'No MikroTik router is configured for this tenant.';
+            $backoffSeconds = (int) min(3600, pow(2, $attempt) * 15);
+
+            if ($attempt >= $job->max_attempts) {
+                $job->update([
+                    'status' => NetworkActivationJob::STATUS_FAILED_DEAD_LETTER,
+                    'last_error' => $errorMsg,
+                    'next_retry_at' => null,
+                    'noc_alerted' => true,
+                ]);
+
+                if ($payment && $job->action === 'activate') {
+                    $payment->update(['activation_status' => 'failed']);
+                }
+
+                $client->update(['connection_status' => 'activation_retrying']);
+
+                NOCIncident::withoutGlobalScopes()->create([
+                    'tenant_id' => $client->tenant_id,
+                    'incident_number' => 'INC-ACT-' . strtoupper(Str::random(5)),
+                    'title' => "Activation Retries Exhausted for {$client->account_number}",
+                    'affected_component' => 'Tenant router configuration',
+                    'severity' => 'critical',
+                    'status' => 'open',
+                    'description' => "Network action '{$job->action}' for {$client->name} could not run after {$attempt} attempts: {$errorMsg}",
+                    'started_at' => Carbon::now(),
+                ]);
+
+                AuditLog::create([
+                    'tenant_id' => $client->tenant_id,
+                    'event' => 'network.activation_dead_letter',
+                    'auditable_type' => NetworkActivationJob::class,
+                    'auditable_id' => $job->id,
+                    'new_values' => ['attempts' => $attempt, 'error' => $errorMsg],
+                    'ip_address' => request()?->ip() ?? '127.0.0.1',
+                ]);
+            } else {
+                $job->update([
+                    'status' => NetworkActivationJob::STATUS_RETRYING,
+                    'last_error' => $errorMsg,
+                    'next_retry_at' => Carbon::now()->addSeconds($backoffSeconds),
+                ]);
+
+                if ($payment && $job->action === 'activate') {
+                    $payment->update(['activation_status' => 'retrying']);
+                }
+
+                $client->update(['connection_status' => 'activation_retrying']);
+            }
+
+            return $job->fresh();
+        }
+
+        if (!$job->mikrotik_device_id) {
             $job->update(['mikrotik_device_id' => $router->id]);
         }
 

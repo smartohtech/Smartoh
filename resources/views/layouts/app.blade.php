@@ -92,10 +92,10 @@
             });
         });
     }
-}" x-init="init()" :class="{ 'dark': darkMode }">
+}" x-init="init()" x-effect="document.documentElement.classList.toggle('overflow-hidden', sidebarOpen)" :class="{ 'dark': darkMode }">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>{{ $currentTenant->name ?? 'Smartoh Technologies' }} - ISP Billing & Network Management</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
 
@@ -103,8 +103,7 @@
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    @stack('head')
     <style>
         [x-cloak] { display: none !important; }
         :root {
@@ -118,7 +117,7 @@
     <!-- Mobile Drawer Overlay -->
     <div x-show="sidebarOpen" x-cloak class="lg:hidden fixed inset-0 z-50 flex">
         <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm" @click="sidebarOpen = false"></div>
-        <div class="relative flex-1 flex flex-col max-w-xs w-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-2xl">
+        <div class="relative flex-1 flex flex-col max-w-xs w-full min-h-0 overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-2xl">
             <div class="absolute top-3 right-3 z-10">
                 <button @click="sidebarOpen = false" class="p-2 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
@@ -142,7 +141,7 @@
 
             <!-- Left: Mobile Trigger & Search Bar -->
             <div class="flex items-center space-x-2 sm:space-x-3 flex-1 max-w-xs sm:max-w-md">
-                <button @click="sidebarOpen = true" class="lg:hidden p-2 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+                <button @click="sidebarOpen = true" aria-label="Open navigation" class="lg:hidden p-2 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
                 </button>
 
@@ -169,22 +168,13 @@
                         <span class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white dark:ring-slate-900"></span>
                     </button>
 
-                    <div x-show="notifOpen" @click.away="notifOpen = false" x-cloak class="absolute right-0 mt-2 w-80 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden z-50">
+                    <div x-show="notifOpen" @click.away="notifOpen = false" x-cloak class="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1.5rem))] max-h-[min(70vh,32rem)] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50">
                         <div class="p-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                             <h4 class="text-xs font-bold text-slate-900 dark:text-white">Notifications</h4>
-                            <span class="text-[10px] text-blue-600 dark:text-blue-400 font-medium">3 unread</span>
+                            <span class="text-[10px] text-slate-500 dark:text-slate-400 font-medium">Recent activity</span>
                         </div>
-                        <div class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                            <div class="p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                                <div class="font-medium text-slate-800 dark:text-slate-200">M-Pesa STK Push Completed</div>
-                                <div class="text-[11px] text-slate-500 dark:text-slate-400">Account ACC-1092 renewed for KES 2,500.</div>
-                                <div class="text-[10px] text-slate-400 mt-1">2 mins ago</div>
-                            </div>
-                            <div class="p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                                <div class="font-medium text-slate-800 dark:text-slate-200">Optical Signal Alert (-26.4 dBm)</div>
-                                <div class="text-[11px] text-slate-500 dark:text-slate-400">ONT in Kilimani POP sector 2 degraded.</div>
-                                <div class="text-[10px] text-slate-400 mt-1">14 mins ago</div>
-                            </div>
+                        <div class="p-4 text-xs text-slate-500 dark:text-slate-400">
+                            No notifications are available.
                         </div>
                     </div>
                 </div>
@@ -327,7 +317,7 @@
         @endif
 
         <!-- Main Content Slot -->
-        <main class="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <main class="flex-1 min-w-0 max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
             @yield('content')
         </main>
 

@@ -2,69 +2,83 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Client;
 use App\Models\MikroTikDevice;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class RadiusController extends Controller
 {
     public function index()
     {
-        $routers = MikroTikDevice::all();
-        $clients = Client::where('status', 'active')->with('billingPlan')->get();
+        $tenantId = app()->bound('current_tenant_id')
+            ? (int) app('current_tenant_id')
+            : (int) (auth()->user()?->tenant_id ?? 0);
 
-        // Active RADIUS sessions simulation / live
-        $activeSessions = $clients->map(function ($client, $idx) {
-            $uptimeHours = rand(1, 72);
-            $bytesIn = rand(500, 9500) * 1024 * 1024;
-            $bytesOut = rand(1500, 35000) * 1024 * 1024;
-            return (object)[
-                'session_id' => 'RAD-SES-' . str_pad($client->id, 5, '0', STR_PAD_LEFT),
-                'username' => $client->pppoe_username ?? 'user_' . $client->account_number,
-                'ip_address' => $client->ip_address ?? '10.10.0.' . ($idx + 10),
-                'mac_address' => 'CC:DD:EE:01:' . sprintf('%02d', $idx) . ':01',
-                'service' => $client->service_type ?? 'pppoe',
-                'plan_name' => $client->billingPlan?->name ?? 'Standard Fiber',
-                'uptime' => $uptimeHours . 'h ' . rand(1, 59) . 'm',
-                'download_mb' => round($bytesOut / (1024 * 1024), 1),
-                'upload_mb' => round($bytesIn / (1024 * 1024), 1),
-                'nas_ip' => '10.0.0.1',
-            ];
-        });
+        $routers = $tenantId
+            ? MikroTikDevice::where('tenant_id', $tenantId)->get()
+            : collect();
 
-        $config = (object)[
-            'server_ip' => '127.0.0.1',
-            'auth_port' => 1812,
-            'acct_port' => 1813,
-            'secret' => 'SmartohRadiusSecret2026',
-            'bridge_name' => 'bridge-lan',
-            'bridge_ip' => '10.10.0.1/24',
-            'service_type' => 'pppoe',
-            'anti_sharing' => true,
-            'ttl_lock' => 1,
-            'auto_reconnect' => true,
-        ];
+        $activeSessions = $tenantId
+            ? DB::table('accounting_records as ar')
+                ->leftJoin('clients as c', function ($join) {
+                    $join->on('c.id', '=', 'ar.client_id')
+                        ->on('c.tenant_id', '=', 'ar.tenant_id');
+                })
+                ->leftJoin('billing_plans as bp', function ($join) {
+                    $join->on('bp.id', '=', 'c.billing_plan_id')
+                        ->on('bp.tenant_id', '=', 'ar.tenant_id');
+                })
+                ->where('ar.tenant_id', $tenantId)
+                ->whereNull('ar.session_stop')
+                ->orderByDesc('ar.last_interim_update')
+                ->limit(100)
+                ->get([
+                    'ar.acct_session_id',
+                    'ar.username',
+                    'ar.framed_ip_address',
+                    'ar.calling_station_id',
+                    'ar.nas_ip_address',
+                    'ar.acct_session_time_sec',
+                    'ar.acct_input_octets',
+                    'ar.acct_output_octets',
+                    'c.service_type',
+                    'bp.name as plan_name',
+                ])
+                ->map(function ($record) {
+                    $uptimeSeconds = max(0, (int) $record->acct_session_time_sec);
+
+                    return (object) [
+                        'session_id' => $record->acct_session_id,
+                        'username' => $record->username,
+                        'ip_address' => $record->framed_ip_address,
+                        'mac_address' => $record->calling_station_id,
+                        'service' => $record->service_type,
+                        'plan_name' => $record->plan_name,
+                        'uptime' => intdiv($uptimeSeconds, 3600) . 'h ' . intdiv($uptimeSeconds % 3600, 60) . 'm',
+                        'download_mb' => round((int) $record->acct_output_octets / 1048576, 1),
+                        'upload_mb' => round((int) $record->acct_input_octets / 1048576, 1),
+                        'nas_ip' => $record->nas_ip_address,
+                    ];
+                })
+            : collect();
+
+        $config = $tenantId
+            ? DB::table('radius_server_configs')
+                ->where('tenant_id', $tenantId)
+                ->orderByDesc('updated_at')
+                ->first(['server_ip', 'auth_port', 'acct_port', 'is_active', 'updated_at'])
+            : null;
 
         return view('radius.index', compact('routers', 'activeSessions', 'config'));
     }
 
-    public function disconnectSession(Request $request)
+    public function disconnectSession()
     {
-        $sessionId = $request->input('session_id');
-        $username = $request->input('username');
-
-        return back()->with('success', "RADIUS CoA Disconnect-Request sent for session '{$sessionId}' ({$username}). Client session terminated.");
+        return back()->with('error', 'No RADIUS CoA integration is available. No disconnect request was sent.');
     }
 
-    public function updateConfig(Request $request)
+    public function updateConfig()
     {
-        $validated = $request->validate([
-            'bridge_name' => 'required|string',
-            'bridge_ip' => 'required|string',
-            'anti_sharing' => 'nullable|boolean',
-            'auto_reconnect' => 'nullable|boolean',
-        ]);
-
-        return back()->with('success', "RADIUS Server configuration & Anti-Sharing protection rules updated successfully!");
+        return back()->with('error', 'RADIUS rule changes are not persisted by this module. No configuration was changed.');
     }
 }

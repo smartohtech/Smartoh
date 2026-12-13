@@ -168,30 +168,30 @@
                         &gt;_
                     </div>
                     <h2 class="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                        Enable the API Service on Your Router
+                        Enable HTTPS REST for Read-Only Monitoring
                     </h2>
                 </div>
 
                 <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Log in to your MikroTik router (Winbox, WebFig, or terminal) and enable the <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-blue-600 dark:text-blue-400 text-xs">api</code> service. This opens TCP port 8728 so the platform can send commands to the router without running any scripts on it.
+                    Configure RouterOS v7 HTTPS REST through the <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-blue-600 dark:text-blue-400 text-xs">www-ssl</code> service with a trusted TLS certificate. Keep it on a private management network or VPN; do not expose the router management service to the public internet.
                 </p>
 
                 <!-- Code Terminal Box (Matching Screenshot) -->
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-950 text-slate-100">
                     <div class="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
-                        <span class="text-slate-400 font-medium">In the MikroTik terminal (New Terminal):</span>
-                        <button type="button" @click="copyCode('/ip service enable api\n/ip service set api port=8728', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
+                        <span class="text-slate-400 font-medium">Router management security:</span>
+                        <button type="button" @click="copyCode('HTTPS REST only; trusted certificate required. Plaintext API and public WAN exposure are not supported.', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                             <span>Copy</span>
                         </button>
                     </div>
-                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>/ip service enable api
-/ip service set api port=8728</code></pre>
+                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>HTTPS REST only; trusted certificate required.
+Plaintext API and public WAN exposure are not supported.</code></pre>
                 </div>
 
                 <div class="flex items-center justify-between pt-3">
                     <div class="text-[11px] text-slate-500">
-                        Port 8728 is standard for RouterOS v7 API. For TLS encryption, port 8729 (api-ssl) is also supported.
+                        The collector uses HTTPS REST and validates the certificate. Plaintext RouterOS API connections are not supported.
                     </div>
                     <button type="button" @click="step = 2" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs rounded-xl shadow-sm transition flex items-center space-x-1.5">
                         <span>Next: Create API User</span>
@@ -207,25 +207,25 @@
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" /></svg>
                     </div>
                     <h2 class="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                        Create a Dedicated API User &amp; Group
+                        Create a Dedicated Read-Only User
                     </h2>
                 </div>
 
                 <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Create a dedicated RouterOS group with non-interactive policies (API, read, write, test). This ensures the Smartoh cloud platform can provision PPPoE queues and vouchers safely without exposing full admin WinBox or console access.
+                    Create a dedicated RouterOS user with read-only monitoring permissions. Do not grant write, policy, sensitive, reboot, or configuration permissions. Use a unique password and store it only in the tenant's encrypted router configuration.
                 </p>
 
                 <!-- Code Terminal Box -->
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-950 text-slate-100">
                     <div class="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
-                        <span class="text-slate-400 font-medium">In the MikroTik terminal (New Terminal):</span>
-                        <button type="button" @click="copyCode('/user group add name=smartoh-api policy=api,read,write,test,password,!local,!telnet,!ssh,!ftp,!reboot,!policy,!winbox,!sensitive,!sniff,!romon\n/user add name=api_smartoh group=smartoh-api password=&quot;SmartohPass2026!&quot; comment=&quot;Smartoh Cloud Platform API Connector&quot;', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
+                        <span class="text-slate-400 font-medium">Read-only permission guidance:</span>
+                        <button type="button" @click="copyCode('Read-only monitoring account only. Never grant write, policy, sensitive, reboot, or configuration permissions.', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                             <span>Copy</span>
                         </button>
                     </div>
-                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>/user group add name=smartoh-api policy=api,read,write,test,password,!local,!telnet,!ssh,!ftp,!reboot,!policy,!winbox,!sensitive,!sniff,!romon
-/user add name=api_smartoh group=smartoh-api password="SmartohPass2026!" comment="Smartoh Cloud Platform API Connector"</code></pre>
+                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>Read-only monitoring account only.
+Never grant write, policy, sensitive, reboot, or configuration permissions.</code></pre>
                 </div>
 
                 <div class="flex items-center justify-between pt-3">
@@ -247,24 +247,25 @@
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
                     </div>
                     <h2 class="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                        Allow API Access Through Firewall
+                        Restrict the Management Network
                     </h2>
                 </div>
 
                 <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    If your router has input firewall filters on the WAN interface, add an accept rule so Smartoh can communicate with port 8728. If your router is on a private CGNAT IP, you can connect it via WireGuard VPN.
+                    Permit HTTPS management traffic only from an approved private gateway or VPN address. Never expose the management service to all WAN sources. No firewall command is generated by this guide.
                 </p>
 
                 <!-- Code Terminal Box -->
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-950 text-slate-100">
                     <div class="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
-                        <span class="text-slate-400 font-medium">In the MikroTik terminal (New Terminal):</span>
-                        <button type="button" @click="copyCode('/ip firewall filter add chain=input protocol=tcp dst-port=8728 action=accept comment=&quot;Allow Smartoh RouterOS API&quot; place-before=1', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
+                        <span class="text-slate-400 font-medium">Network access guidance:</span>
+                        <button type="button" @click="copyCode('Restrict HTTPS management to the approved private gateway or VPN. Never expose management to all WAN sources.', $el)" class="flex items-center space-x-1.5 text-slate-400 hover:text-white transition">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                             <span>Copy</span>
                         </button>
                     </div>
-                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>/ip firewall filter add chain=input protocol=tcp dst-port=8728 action=accept comment="Allow Smartoh RouterOS API" place-before=1</code></pre>
+                    <pre class="p-4 font-mono text-xs sm:text-sm leading-relaxed overflow-x-auto text-emerald-400"><code>Restrict HTTPS management to approved private sources.
+Never expose the management service to all WAN sources.</code></pre>
                 </div>
 
                 <div class="flex items-center justify-between pt-3">
@@ -291,7 +292,7 @@
                 </div>
 
                 <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Provide the IP address and API credentials created in steps 1 and 2. Smartoh will test the API handshake and immediately register the router in your inventory.
+                    Provide the private management IP address and read-only credentials created in steps 1 and 2. Live connection testing remains disabled until the management path and certificate have been validated.
                 </p>
 
                 <!-- Router Connection Form -->
@@ -315,12 +316,12 @@
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Router IP Address or Domain *</label>
-                            <input type="text" name="ip_address" placeholder="192.168.88.1 or gateway.isp.co.ke" required class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Private Management IP Address *</label>
+                            <input type="text" name="ip_address" placeholder="192.168.88.1" required class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">
                         </div>
                         <div>
                             <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">API Port *</label>
-                            <input type="number" name="api_port" value="8728" required class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            <input type="number" name="api_port" value="443" required class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-500">
                         </div>
                     </div>
 
@@ -342,7 +343,7 @@
                         </div>
                         <div>
                             <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">RouterOS Version</label>
-                            <input type="text" name="routeros_version" value="v7.16" class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            <input type="text" name="routeros_version" placeholder="Detected after a successful connection" class="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500">
                         </div>
                     </div>
 
@@ -378,7 +379,7 @@
                     <div class="flex items-center space-x-2.5">
                         <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
                         <span class="font-bold text-emerald-900 dark:text-emerald-300">
-                            Currently Managing {{ $routers->count() }} MikroTik Device(s) via RouterOS v7 API
+                            {{ $routers->count() }} MikroTik device record(s) enrolled. Live telemetry depends on device connectivity.
                         </span>
                     </div>
                     <button type="button" @click="step = 4" class="text-emerald-700 dark:text-emerald-400 font-bold hover:underline">
@@ -407,7 +408,7 @@
             <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center space-x-2">
                 <span>Active Router Fleet</span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 font-bold">
-                    {{ $routers->count() }} Online
+                    {{ $routers->where('is_online', true)->count() }} Online
                 </span>
             </h2>
         </div>
@@ -423,7 +424,7 @@
                         <div>
                             <div class="flex items-center space-x-2">
                                 <h3 class="text-sm sm:text-base font-bold text-slate-900 dark:text-white">{{ $r->name }}</h3>
-                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-mono">ONLINE</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold {{ $r->last_error === 'LOCAL_SIMULATION' ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30' : ($r->is_online ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30' : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/30') }} border font-mono">{{ $r->last_error === 'LOCAL_SIMULATION' ? 'LOCAL DEMO' : ($r->is_online ? 'REACHABLE' : 'NOT VERIFIED') }}</span>
                             </div>
                             <div class="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">{{ $r->ip_address }}:{{ $r->api_port }} &bull; {{ $r->site?->name ?? 'Default Site' }}</div>
                         </div>
@@ -449,12 +450,12 @@
                 <div class="grid grid-cols-3 gap-2 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800/80 rounded-xl text-center font-mono text-xs">
                     <div>
                         <div class="text-[10px] text-slate-400 uppercase">CPU Load</div>
-                        <div class="text-sm font-bold text-cyan-600 dark:text-cyan-400">{{ $r->cpu_load }}%</div>
+                        <div class="text-sm font-bold text-cyan-600 dark:text-cyan-400">{{ $r->last_synced_at && $r->cpu_load > 0 ? $r->cpu_load . '%' : 'Not reported' }}</div>
                     </div>
                     <div>
                         <div class="text-[10px] text-slate-400 uppercase">Hardware / OS</div>
-                        <div class="text-xs font-bold text-slate-900 dark:text-white truncate">{{ $r->model }}</div>
-                        <div class="text-[10px] text-slate-500">{{ $r->routeros_version }}</div>
+                        <div class="text-xs font-bold text-slate-900 dark:text-white truncate">{{ $r->model ?? 'Model not reported' }}</div>
+                        <div class="text-[10px] text-slate-500">{{ $r->routeros_version ?? 'Version not reported' }}</div>
                     </div>
                     <div>
                         <div class="text-[10px] text-slate-400 uppercase">Subscribers</div>
@@ -477,10 +478,18 @@
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
         <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>
-                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Live Router Interfaces &amp; Throughput</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Current interface traffic on {{ $activeRouter?->name ?? 'Core Router' }}</p>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white">Router Interfaces &amp; Throughput</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                    @if($interfacesAreSimulated)
+                        Local demonstration values for {{ $activeRouter?->name }}; no router was queried.
+                    @else
+                        {{ $interfaces ? 'Interface data for ' . $activeRouter?->name : 'Live interface data is unavailable.' }}
+                    @endif
+                </p>
             </div>
-            <span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-cyan-50 dark:bg-cyan-950/40 text-cyan-600 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800/50 font-mono">POLLING 1s</span>
+            <span class="px-2.5 py-1 rounded-lg text-xs font-bold {{ $interfacesAreSimulated ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/50' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700' }} border font-mono">
+                {{ $interfacesAreSimulated ? 'LOCAL DEMO' : ($interfaces ? 'DEVICE DATA' : 'UNAVAILABLE') }}
+            </span>
         </div>
         <div class="overflow-x-auto">
             <table class="w-full text-left text-xs font-mono">
@@ -500,9 +509,9 @@
                         <td class="p-4 font-bold text-cyan-600 dark:text-cyan-400">{{ $iface['name'] }}</td>
                         <td class="p-4 uppercase text-slate-500 dark:text-slate-400">{{ $iface['type'] }}</td>
                         <td class="p-4">
-                            <span class="inline-flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400 font-bold">
-                                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                                <span>RUNNING</span>
+                            <span class="inline-flex items-center space-x-1.5 {{ $interfacesAreSimulated ? 'text-amber-600 dark:text-amber-400' : (($iface['running'] ?? false) ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400') }} font-bold">
+                                <span class="w-2 h-2 rounded-full {{ $interfacesAreSimulated ? 'bg-amber-500' : (($iface['running'] ?? false) ? 'bg-emerald-500' : 'bg-rose-500') }}"></span>
+                                <span>{{ $interfacesAreSimulated ? 'SIMULATED' : (($iface['running'] ?? false) ? 'RUNNING' : 'DOWN') }}</span>
                             </span>
                         </td>
                         <td class="p-4 font-bold text-slate-900 dark:text-white">{{ $iface['rx_rate'] }}</td>

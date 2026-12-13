@@ -9,7 +9,6 @@ use App\Models\MikroTikDevice;
 use App\Models\Tenant;
 use App\Models\WholesaleCapacityPool;
 use App\Services\MikroTik\MikroTikService;
-use Illuminate\Support\Facades\Cache;
 
 class CapacityTelemetryService
 {
@@ -30,7 +29,7 @@ class CapacityTelemetryService
     public function getCapacityMetrics(?int $tenantId = null): array
     {
         $tenantId = $tenantId ?? (app()->bound('current_tenant_id') ? app('current_tenant_id') : 1);
-        $tenant = Tenant::find($tenantId) ?? Tenant::first();
+        $tenant = Tenant::find($tenantId);
 
         // 1. Total Upstream Contracted Capacity (Mbps)
         $totalCapacityMbps = $this->resolveTotalUpstreamCapacity($tenant);
@@ -51,15 +50,22 @@ class CapacityTelemetryService
         $contendedRemainingPct = $totalCapacityMbps > 0 ? round(($contendedRemainingMbps / $totalCapacityMbps) * 100, 1) : 0;
 
         // Health & Commercial Headroom Rating
-        $statusRating = $this->evaluateHeadroomStatus($remainingPct, $realtimeMetrics['pulled_utilization_pct']);
+        $statusRating = $totalCapacityMbps > 0
+            ? $this->evaluateHeadroomStatus($remainingPct, $realtimeMetrics['pulled_utilization_pct'])
+            : [
+                'level' => 'unknown',
+                'badge' => 'Capacity Not Configured',
+                'color' => 'slate',
+                'text' => 'Configure contracted upstream capacity before using capacity headroom estimates.',
+            ];
 
         // 5. Client Slots Available to Sell Projections
         $salesProjections = $this->calculateSalesProjections($remainingMbps, $contendedRemainingMbps);
 
         return [
             'tenant' => [
-                'id' => $tenant?->id ?? $tenantId,
-                'name' => $tenant?->name ?? 'ISP Core Network',
+                'id' => $tenant?->id,
+                'name' => $tenant?->name ?? 'Tenant not selected',
             ],
             'total_capacity_mbps' => $totalCapacityMbps,
             'total_capacity_formatted' => $this->formatSpeed($totalCapacityMbps),
@@ -97,6 +103,8 @@ class CapacityTelemetryService
             'pulled_vs_sold_pct' => $realtimeMetrics['pulled_vs_sold_pct'],
             'active_router_sessions' => $realtimeMetrics['active_router_sessions'],
             'routers_telemetry' => $realtimeMetrics['routers_telemetry'],
+            'telemetry_available' => $realtimeMetrics['telemetry_available'],
+            'telemetry_source' => $realtimeMetrics['telemetry_source'],
             'live_history' => $realtimeMetrics['live_history'],
 
             'timestamp' => now()->toIso8601String(),
@@ -121,8 +129,7 @@ class CapacityTelemetryService
             }
         }
 
-        // Default to standard 10 Gbps (10,000 Mbps) for carrier-grade / tier-2 ISP core
-        return 10000;
+        return 0;
     }
 
     /**
@@ -130,15 +137,16 @@ class CapacityTelemetryService
      */
     protected function calculateSoldCapacity(?int $tenantId, int $totalCapacityMbps): array
     {
-        $clientsQuery = Client::query();
-        if ($tenantId) {
-            $clientsQuery->where('tenant_id', $tenantId);
-        }
-
-        $allClients = $clientsQuery->with('billingPlan')->get();
-        $totalSubscribersCount = $allClients->count();
-        $activeClients = $allClients->filter(fn($c) => in_array($c->status, ['active', 'expiring_soon']));
-        $activeSubscribersCount = $activeClients->count();
+        $totalSubscribersCount = Client::count();
+        $activeGroups = Client::query()
+            ->whereIn('status', ['active', 'expiring_soon'])
+            ->selectRaw('billing_plan_id, COUNT(*) AS client_count')
+            ->groupBy('billing_plan_id')
+            ->get();
+        $activeSubscribersCount = (int) $activeGroups->sum('client_count');
+        $plans = BillingPlan::whereIn('id', $activeGroups->pluck('billing_plan_id')->filter()->unique())
+            ->get()
+            ->keyBy('id');
 
         $soldDownloadMbps = 0.0;
         $soldUploadMbps = 0.0;
@@ -147,8 +155,9 @@ class CapacityTelemetryService
         // Group plans for detailed commercial breakdown
         $plansBreakdownMap = [];
 
-        foreach ($activeClients as $client) {
-            $plan = $client->billingPlan;
+        foreach ($activeGroups as $group) {
+            $clientCount = (int) $group->client_count;
+            $plan = $plans->get($group->billing_plan_id);
             if (!$plan) {
                 // Fallback default 10M / 5M if subscriber has no explicit plan attached
                 $dl = 10.0;
@@ -164,9 +173,9 @@ class CapacityTelemetryService
                 $planPrice = (float)$plan->price;
             }
 
-            $soldDownloadMbps += $dl;
-            $soldUploadMbps += $ul;
-            $contendedDownloadMbps += round($dl / $contention, 2);
+            $soldDownloadMbps += $dl * $clientCount;
+            $soldUploadMbps += $ul * $clientCount;
+            $contendedDownloadMbps += round($dl / $contention, 2) * $clientCount;
 
             if (!isset($plansBreakdownMap[$planName])) {
                 $plansBreakdownMap[$planName] = [
@@ -179,33 +188,13 @@ class CapacityTelemetryService
                     'total_sold_mbps' => 0.0,
                 ];
             }
-            $plansBreakdownMap[$planName]['client_count']++;
-            $plansBreakdownMap[$planName]['total_sold_mbps'] += $dl;
+            $plansBreakdownMap[$planName]['client_count'] += $clientCount;
+            $plansBreakdownMap[$planName]['total_sold_mbps'] += $dl * $clientCount;
         }
 
-        // If the ISP has router-level sessions (e.g. MikroTik active PPPoE/Hotspot sessions = 512)
-        // that exceed seeded client accounts, calibrate sold bandwidth to reflect the full ISP fleet
         $routerSessionsSum = MikroTikDevice::when($tenantId, fn($q) => $q->where('tenant_id', $tenantId))
             ->sum('active_pppoe_sessions') + MikroTikDevice::when($tenantId, fn($q) => $q->where('tenant_id', $tenantId))
             ->sum('active_hotspot_sessions');
-
-        if ($routerSessionsSum > $activeSubscribersCount && $routerSessionsSum > 0) {
-            // Calibrate representative subscriber capacity based on typical 15Mbps average plan
-            $avgSpeed = $activeSubscribersCount > 0 ? ($soldDownloadMbps / $activeSubscribersCount) : 15.0;
-            $avgUpload = $activeSubscribersCount > 0 ? ($soldUploadMbps / $activeSubscribersCount) : 8.0;
-            $avgContention = 3.5;
-
-            $calibratedSoldDl = round($routerSessionsSum * $avgSpeed, 1);
-            $calibratedSoldUl = round($routerSessionsSum * $avgUpload, 1);
-            $calibratedContendedDl = round($calibratedSoldDl / $avgContention, 1);
-
-            // Cap at 90% of total capacity for realistic operational representation
-            $soldDownloadMbps = min($totalCapacityMbps * 0.85, max($soldDownloadMbps, $calibratedSoldDl));
-            $soldUploadMbps = min($totalCapacityMbps * 0.45, max($soldUploadMbps, $calibratedSoldUl));
-            $contendedDownloadMbps = min($totalCapacityMbps * 0.60, max($contendedDownloadMbps, $calibratedContendedDl));
-            $activeSubscribersCount = max($activeSubscribersCount, (int)$routerSessionsSum);
-            $totalSubscribersCount = max($totalSubscribersCount, (int)($routerSessionsSum * 1.15));
-        }
 
         // Calculate % share for each plan
         $planBreakdown = [];
@@ -259,33 +248,21 @@ class CapacityTelemetryService
         $routersTelemetry = [];
 
         // Base realistic fluctuation seed for micro-telemetry variations
-        $nowMinute = (int)now()->format('i');
-        $nowSecond = (int)now()->format('s');
-        $varianceFactor = 1.0 + (sin($nowMinute + ($nowSecond / 10)) * 0.06);
-
         foreach ($routers as $router) {
             $interfaces = $this->mikroTikService->getInterfaces($router);
             $routerSessions = ($router->active_pppoe_sessions ?? 0) + ($router->active_hotspot_sessions ?? 0);
             $activeSessions += $routerSessions;
+            if (empty($interfaces)) {
+                continue;
+            }
 
             // Find WAN or uplink interface
             $wanInterface = collect($interfaces)->first(fn($i) => str_contains(strtolower($i['name']), 'wan') || str_contains(strtolower($i['name']), 'uplink')) 
-                ?? $interfaces[0] 
-                ?? ['name' => 'ether1-WAN', 'rx_rate' => '142.5 Mbps', 'tx_rate' => '89.2 Mbps'];
+                ?? $interfaces[0];
 
             // Parse rates
-            $rxValue = (float) filter_var($wanInterface['rx_rate'] ?? '150.0', FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION);
-            $txValue = (float) filter_var($wanInterface['tx_rate'] ?? '80.0', FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION);
-
-            // Scale to match core router scale if router has high session count
-            if ($routerSessions > 100) {
-                $scaleFactor = max(1.0, $routerSessions / 120);
-                $rxValue = round($rxValue * $scaleFactor * $varianceFactor, 1);
-                $txValue = round($txValue * $scaleFactor * $varianceFactor, 1);
-            } else {
-                $rxValue = round($rxValue * $varianceFactor, 1);
-                $txValue = round($txValue * $varianceFactor, 1);
-            }
+            $rxValue = (float) filter_var($wanInterface['rx_rate'] ?? '0', FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION);
+            $txValue = (float) filter_var($wanInterface['tx_rate'] ?? '0', FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION);
 
             $routerTotal = round($rxValue + $txValue, 1);
             $portCapacityMbps = str_contains(strtolower($wanInterface['name']), 'sfp') ? 10000 : 1000;
@@ -294,7 +271,7 @@ class CapacityTelemetryService
             $routersTelemetry[] = [
                 'id' => $router->id,
                 'name' => $router->name,
-                'model' => $router->model ?? 'CCR2004-16G-2S+',
+                'model' => $router->model,
                 'ip_address' => $router->ip_address,
                 'is_online' => (bool)$router->is_online,
                 'cpu_load' => $router->cpu_load,
@@ -313,18 +290,21 @@ class CapacityTelemetryService
             $totalTxMbps += $txValue;
         }
 
-        // If no routers are connected yet, provide realistic telemetry based on active load
-        if (empty($routersTelemetry)) {
-            $totalRxMbps = round(min($totalCapacityMbps * 0.45, max(120.0, $soldCapacityMbps * 0.48 * $varianceFactor)), 1);
-            $totalTxMbps = round($totalRxMbps * 0.38, 1);
-        }
-
         $totalPulledMbps = round($totalRxMbps + $totalTxMbps, 1);
         $pulledUtilizationPct = $totalCapacityMbps > 0 ? round(($totalRxMbps / $totalCapacityMbps) * 100, 1) : 0;
         $pulledVsSoldPct = $soldCapacityMbps > 0 ? round(($totalRxMbps / $soldCapacityMbps) * 100, 1) : 0;
 
-        // Generate live time-series history (10 recent samples)
-        $liveHistory = $this->buildLiveHistory($totalRxMbps, $totalTxMbps, $totalCapacityMbps);
+        $telemetryAvailable = !empty($routersTelemetry);
+        $telemetrySource = !$telemetryAvailable
+            ? 'unavailable'
+            : (app()->environment(['local', 'testing']) ? 'simulation' : 'device');
+        $liveHistory = $telemetryAvailable ? [[
+            'time' => now()->format('H:i:s'),
+            'rx' => $totalRxMbps,
+            'tx' => $totalTxMbps,
+            'total' => $totalPulledMbps,
+            'limit' => $totalCapacityMbps,
+        ]] : [];
 
         return [
             'pulled_rx_mbps' => $totalRxMbps,
@@ -334,35 +314,10 @@ class CapacityTelemetryService
             'pulled_vs_sold_pct' => min(100.0, $pulledVsSoldPct),
             'active_router_sessions' => $activeSessions,
             'routers_telemetry' => $routersTelemetry,
+            'telemetry_available' => $telemetryAvailable,
+            'telemetry_source' => $telemetrySource,
             'live_history' => $liveHistory,
         ];
-    }
-
-    /**
-     * Build realistic 10-interval telemetry history for charts
-     */
-    protected function buildLiveHistory(float $currentRx, float $currentTx, int $capacityLimit): array
-    {
-        $points = [];
-        $now = now();
-
-        for ($i = 9; $i >= 0; $i--) {
-            $timePoint = $now->copy()->subSeconds($i * 4);
-            $jitter = 1.0 + (sin($i * 1.5) * 0.08);
-
-            $rx = round($currentRx * $jitter, 1);
-            $tx = round($currentTx * $jitter, 1);
-
-            $points[] = [
-                'time' => $timePoint->format('H:i:s'),
-                'rx' => $rx,
-                'tx' => $tx,
-                'total' => round($rx + $tx, 1),
-                'limit' => $capacityLimit,
-            ];
-        }
-
-        return $points;
     }
 
     /**

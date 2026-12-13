@@ -62,6 +62,12 @@
         listeners: [],
 
         async init(customConfig = {}) {
+            // Local Laravel authentication deployment.
+            this.client = null;
+            this.initialized = false;
+            this.bindDomForms();
+            return null;
+
             if (customConfig.url) localStorage.setItem('SMARTOH_SUPABASE_URL', customConfig.url);
             if (customConfig.anonKey) localStorage.setItem('SMARTOH_SUPABASE_ANON_KEY', customConfig.anonKey);
 

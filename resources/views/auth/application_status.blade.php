@@ -18,23 +18,31 @@
                 <span class="text-xl font-extrabold text-white tracking-tight">Smartoh Technologies</span>
             </a>
             <h1 class="text-2xl font-black text-white tracking-tight">ISP Onboarding Application Tracker</h1>
-            <p class="text-xs text-slate-400">Track the review, approval, and workspace provisioning status of your ISP.</p>
+            <p class="text-xs text-slate-400">Request a secure email link to track your ISP application.</p>
         </div>
 
         <!-- Search Bar -->
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
-            <form method="GET" action="{{ route('application.status') }}" class="space-y-3 text-xs">
+            <form method="POST" action="{{ route('application.request-link') }}" class="space-y-3 text-xs">
+                @csrf
                 <label class="block font-medium text-slate-300">Enter your Application Number (APP-...) or Registered Email *</label>
                 <div class="flex items-center space-x-2">
                     <input type="text" name="ref" value="{{ request('ref') }}" required placeholder="e.g. APP-20261015-ABCD or admin@isp.co.ke" class="flex-1 px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
                     <button type="submit" class="px-5 py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl transition text-xs">
-                        Lookup
+                        Send Secure Link
                     </button>
                 </div>
             </form>
         </div>
 
         <!-- Flash alerts -->
+        @if($errors->any())
+        <div class="p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-rose-300 text-xs">
+            @foreach($errors->all() as $error)
+                <p>{{ $error }}</p>
+            @endforeach
+        </div>
+        @endif
         @if(session('success'))
         <div class="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-300 text-xs">
             {{ session('success') }}
@@ -44,12 +52,12 @@
         <!-- Application Result Details -->
         @if($application)
         <div class="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
-            
+
             <div class="flex items-center justify-between border-b border-slate-800 pb-4">
                 <div>
                     <span class="text-[10px] font-mono text-cyan-400 font-bold uppercase">{{ $application->application_number }}</span>
                     <h2 class="text-lg font-bold text-white">{{ $application->company_name }}</h2>
-                    <span class="text-xs text-slate-400 font-mono">{{ $application->subdomain }}.smartoh.co.ke</span>
+                    <span class="text-xs text-slate-400 font-mono">{{ $application->subdomain }}</span>
                 </div>
 
                 <div>
@@ -78,7 +86,7 @@
                 <div class="p-4 bg-slate-950 rounded-2xl border border-slate-800 space-y-2 text-xs">
                     <div class="font-bold text-amber-400">Application Under Review</div>
                     <p class="text-slate-300 leading-relaxed">
-                        Our Super Admin team is currently verifying your business details and requested subdomain. Once approved, your <strong>7-day free trial</strong> will start immediately, and you will receive access credentials.
+                        Our Super Admin team is currently verifying your business details and requested subdomain. Once approved, your <strong>7-day free trial</strong> will start immediately, and you can sign in using your registered email and password.
                     </p>
                 </div>
             @elseif($application->isApproved())
@@ -100,7 +108,7 @@
 
                     <form method="POST" action="{{ route('application.respond', $application) }}" class="space-y-3 text-xs">
                         @csrf
-                        <label class="block font-medium text-slate-300">Submit Requested Details / Documents *</label>
+                        <label class="block font-medium text-slate-300">Submit Requested Information *</label>
                         <textarea name="resubmitted_notes" rows="4" required placeholder="Provide the requested information here..." class="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs"></textarea>
 
                         <button type="submit" class="w-full py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl transition text-xs shadow-lg shadow-cyan-600/20">
@@ -112,14 +120,10 @@
                 <div class="p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl space-y-1.5 text-xs">
                     <div class="font-bold text-rose-400">Application Declined</div>
                     <p class="text-slate-300 leading-relaxed">{{ $application->rejection_reason }}</p>
-                    <p class="text-slate-400 text-[11px] pt-1">If you have questions, please contact platform support at billing@smartoh.co.ke.</p>
+                    <p class="text-slate-400 text-[11px] pt-1">If you have questions, please contact platform support at notifications@smartohtechologies.co.ke.</p>
                 </div>
             @endif
 
-        </div>
-        @elseif(request('ref'))
-        <div class="p-6 bg-slate-900 border border-slate-800 rounded-2xl text-center text-xs text-slate-400 font-mono">
-            No application found matching ref: <span class="text-white">{{ request('ref') }}</span>. Please check your spelling and try again.
         </div>
         @endif
 

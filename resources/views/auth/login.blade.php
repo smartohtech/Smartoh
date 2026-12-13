@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="dark" x-data="{ 
+<html lang="en" class="dark" x-data="{
     darkMode: localStorage.getItem('theme') !== 'light',
     toggleTheme() {
         this.darkMode = !this.darkMode;
@@ -16,11 +16,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Smartoh Technologies - ISP Billing &amp; Network Management Suite</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
-    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
+
+
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
-    <script src="{{ asset('auth.js') }}" defer></script>
+
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen flex items-center justify-center p-4 font-sans antialiased selection:bg-blue-600 selection:text-white relative overflow-hidden transition-colors">
 
@@ -66,7 +66,7 @@
             </div>
             @endif
 
-            <form id="supabase-login-form" method="POST" action="{{ route('login.post') }}" class="space-y-4">
+            <form id="laravel-login-form" method="POST" action="{{ route('login.post') }}" class="space-y-4">
                 @csrf
                 <div>
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email Address</label>
@@ -87,7 +87,7 @@
                         <input type="checkbox" name="remember" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500/20">
                         <span>Remember session</span>
                     </label>
-                    <span data-supabase-forgot-password class="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer">Forgot password?</span>
+                    <a href="{{ route("password.request") }}" class="text-blue-600 dark:text-blue-400 hover:underline">Forgot password?</a>
                 </div>
 
                 <button type="submit" class="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-sm font-semibold rounded-xl shadow-lg shadow-blue-600/20 transition transform active:scale-[0.98]">
@@ -98,7 +98,7 @@
             <!-- Register Link -->
             <div class="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800 text-center">
                 <p class="text-xs text-slate-500 dark:text-slate-400">
-                    New ISP? 
+                    New ISP?
                     <a href="{{ route('register') }}" class="text-blue-600 dark:text-blue-400 font-semibold hover:underline">Register your company &rarr;</a>
                 </p>
             </div>

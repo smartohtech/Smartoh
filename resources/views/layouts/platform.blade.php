@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="dark" x-data="{ 
+<html lang="en" class="dark" x-data="{
     darkMode: localStorage.getItem('theme') !== 'light',
     sidebarOpen: false,
     toggleTheme() {
@@ -40,11 +40,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>@yield('title', 'Platform Control Panel') - Smartoh Technologies</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
-    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
+
+
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
-    <script src="{{ asset('auth.js') }}" defer></script>
+
     <style>[x-cloak] { display: none !important; }</style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex antialiased selection:bg-cyan-600 selection:text-white">

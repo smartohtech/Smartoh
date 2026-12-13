@@ -12,7 +12,7 @@
     ];
 @endphp
 <!DOCTYPE html>
-<html lang="en" class="dark" x-data="{ 
+<html lang="en" class="dark" x-data="{
     darkMode: localStorage.getItem('theme') !== 'light',
     sidebarOpen: false,
     navOpen: (() => {
@@ -98,11 +98,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ $currentTenant->name ?? 'Smartoh Technologies' }} - ISP Billing & Network Management</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <meta name="supabase-url" content="{{ config('services.supabase.url') }}">
-    <meta name="supabase-anon-key" content="{{ config('services.supabase.anon_key') }}">
+
+
     <link rel="icon" type="image/jpeg" href="{{ asset('images/smartoh_logo.jpeg') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
-    <script src="{{ asset('auth.js') }}" defer></script>
+
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <style>
@@ -139,7 +139,7 @@
 
         <!-- Top Header Navigation Bar -->
         <header class="h-14 shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800/80 sticky top-0 z-40 px-3 sm:px-6 flex items-center justify-between transition-colors">
-            
+
             <!-- Left: Mobile Trigger & Search Bar -->
             <div class="flex items-center space-x-2 sm:space-x-3 flex-1 max-w-xs sm:max-w-md">
                 <button @click="sidebarOpen = true" class="lg:hidden p-2 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition">

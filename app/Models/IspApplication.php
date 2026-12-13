@@ -43,6 +43,9 @@ class IspApplication extends Model
         'reviewed_at'         => 'datetime',
         'provisioned_at'      => 'datetime',
     ];
+    protected $hidden = [
+    'admin_temp_password',
+    ];
 
     public function saasPlan(): BelongsTo
     {

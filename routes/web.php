@@ -49,6 +49,8 @@ Route::get('/', function (\Illuminate\Http\Request $request) {
 Route::get('/features', [PublicMarketingController::class, 'features'])->name('features');
 Route::get('/pricing', [PublicMarketingController::class, 'pricing'])->name('pricing');
 Route::get('/application-status', [PublicMarketingController::class, 'applicationStatus'])->name('application.status');
+Route::post('/application-status/request-link', [PublicMarketingController::class, 'requestStatusLink'])->middleware('throttle:5,15')->name('application.request-link');
+Route::get('/application-status/verify/{application}', [PublicMarketingController::class, 'verifyStatusLink'])->middleware(['signed', 'throttle:10,1'])->name('application.verify');
 Route::post('/application-status/respond/{application}', [PublicMarketingController::class, 'submitInfoResponse'])->name('application.respond');
 
 Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
@@ -440,3 +442,12 @@ Route::prefix('platform')->name('platform.')->middleware(['auth', 'super_admin']
     Route::get('/audit', [PlatformAuditController::class, 'index'])->name('audit.index');
 });
 
+
+
+// Native Laravel password recovery
+\Illuminate\Support\Facades\Route::middleware(["guest", "throttle:5,1"])->group(function () {
+    \Illuminate\Support\Facades\Route::get("/forgot-password", [\App\Http\Controllers\PasswordResetController::class, "showForgotPassword"])->name("password.request");
+    \Illuminate\Support\Facades\Route::post("/forgot-password", [\App\Http\Controllers\PasswordResetController::class, "sendResetLink"])->name("password.email");
+    \Illuminate\Support\Facades\Route::get("/reset-password/{token}", [\App\Http\Controllers\PasswordResetController::class, "showResetPassword"])->name("password.reset");
+    \Illuminate\Support\Facades\Route::post("/reset-password", [\App\Http\Controllers\PasswordResetController::class, "resetPassword"])->name("password.update");
+});

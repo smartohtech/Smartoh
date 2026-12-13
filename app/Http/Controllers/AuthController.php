@@ -118,7 +118,7 @@ class AuthController extends Controller
             'saas_plan_version_id' => $version?->id,
             'billing_interval'     => $request->billing_interval,
             'status'               => 'pending_approval',
-            'admin_temp_password'  => $request->password, // Stored encrypted or hashed upon provisioning
+            'admin_temp_password' => Hash::make($request->password),
         ]);
 
         AuditLog::create([
@@ -161,6 +161,8 @@ class AuthController extends Controller
      */
     public function supabaseCallback(Request $request)
     {
+        abort(404);
+
         $data = $request->validate([
             'email'            => 'required|email',
             'password'         => 'nullable|string',

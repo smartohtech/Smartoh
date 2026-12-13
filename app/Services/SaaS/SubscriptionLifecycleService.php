@@ -80,6 +80,14 @@ class SubscriptionLifecycleService
         ?string $customNotes = null
     ): array {
         return DB::transaction(function () use ($application, $adminUser, $customPrice, $customNotes) {
+            if (!$adminUser->isSuperAdmin()) {
+                abort(403, 'Unauthorized application approval.');
+            }
+
+            $application = IspApplication::query()
+                ->lockForUpdate()
+                ->findOrFail($application->id);
+
             // 1. Idempotency Check: If already approved, return existing records
             if ($application->status === 'approved' && $application->provisioned_tenant_id) {
                 $existingTenant = Tenant::find($application->provisioned_tenant_id);
@@ -94,8 +102,21 @@ class SubscriptionLifecycleService
                 ];
             }
 
+
+            // Application status protection
+            if ($application->status !== "pending_approval") {
+                abort(409, "This application is not eligible for approval.");
+            }
+
             // 2. Provision or resolve Tenant
-            $tenant = Tenant::where('subdomain', $application->subdomain)->first();
+            $tenant = Tenant::where(
+    'subdomain',
+    strtolower($application->subdomain)
+)->first();
+
+if ($tenant) {
+    abort(409, 'An existing tenant already uses this subdomain.');
+}
             if (!$tenant) {
                 $tenant = Tenant::create([
                     'name'              => $application->company_name,
@@ -120,27 +141,53 @@ class SubscriptionLifecycleService
                 $tenant->update(['status' => 'active']);
             }
 
-            // 3. Provision or resolve default ISP Administrator
-            $user = User::where('email', $application->email)->first();
-            $tempPassword = $application->admin_temp_password ?? 'Smartoh@' . rand(1000, 9999);
+            // 3. Securely provision ISP Administrator
 
-            if (!$user) {
-                $user = User::create([
-                    'name'        => $application->contact_name,
-                    'email'       => $application->email,
-                    'phone'       => $application->phone,
-                    'password'    => Hash::make($tempPassword),
-                    'tenant_id'   => $tenant->id,
-                    'role'        => 'isp_admin',
-                    'is_approved' => true,
-                ]);
-            } else {
-                $user->update([
-                    'tenant_id'   => $tenant->id,
-                    'role'        => 'isp_admin',
-                    'is_approved' => true,
-                ]);
-            }
+$user = User::where('email', $application->email)->first();
+
+if ($user) {
+    abort(409, 'An account with this email already exists.');
+}
+
+$passwordHash = $application->admin_temp_password;
+
+if (
+    !is_string($passwordHash) ||
+    $passwordHash === '' ||
+    Hash::needsRehash($passwordHash)
+) {
+    abort(422, 'Secure password setup is required before approval.');
+}
+
+$user = User::create([
+    'name'        => $application->contact_name,
+    'email'       => $application->email,
+    'phone'       => $application->phone,
+    'password'    => $passwordHash,
+    'tenant_id'   => $tenant->id,
+    'role'        => 'isp_admin',
+    'is_approved' => true,
+]);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
             // 4. Resolve SaaS Plan & Version
             $plan = $application->saasPlan ?? SaasPlan::where('slug', 'starter')->first() ?? SaasPlan::first();
@@ -169,7 +216,7 @@ class SubscriptionLifecycleService
                 'reviewed_at'           => Carbon::now(),
                 'provisioned_tenant_id' => $tenant->id,
                 'provisioned_at'        => Carbon::now(),
-                'admin_temp_password'   => $tempPassword,
+                'admin_temp_password'   => null,
             ]);
 
             // 8. Audit Log
@@ -185,7 +232,7 @@ class SubscriptionLifecycleService
                 'tenant'        => $tenant,
                 'user'          => $user,
                 'subscription'  => $subscription,
-                'temp_password' => $tempPassword,
+
                 'is_duplicate'  => false,
             ];
         });
